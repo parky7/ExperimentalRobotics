@@ -32,7 +32,7 @@ done
 
 WORKSPACE="${WORKSPACE:-$HOME/ros2_ws}"
 MAP_FILE="${MAP_FILE:-$HOME/maps/map_2.yaml}"
-PARAMS_FILE="${PARAMS_FILE:-$HOME/nav2_config/nav2_params.yaml}"
+PARAMS_FILE="${PARAMS_FILE:-$HOME/ros2_ws/ExperimentalRobotics/nav2_config/nav2_params.yaml}"
 [[ -r /opt/ros/jazzy/setup.bash ]] || { echo 'ROS 2 Jazzy is not installed.' >&2; exit 1; }
 source /opt/ros/jazzy/setup.bash
 if [[ -r "$WORKSPACE/install/setup.bash" ]]; then

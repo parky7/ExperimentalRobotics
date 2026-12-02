@@ -471,3 +471,7 @@ loopback_simulator:
     scan_angle_max: 3.1415
     scan_angle_increment: 0.02617
     scan_use_inf: true
+<<<<<<< HEAD:nav2_config/nav2_params.yaml
+  
+=======
+>>>>>>> refs/remotes/origin/main:nav2_params.yaml
