@@ -1,0 +1,13 @@
+ros2 launch velodyne_driver velodyne_driver_node-VLP16-launch.py 
+
+ros2 launch velodyne_pointcloud velodyne_transform_node-VLP16-launch.py 
+
+ros2 run tf2_ros static_transform_publisher --x 0 --y 0 --z 0.8 --roll 0 --pitch 0 --yaw 0 --frame-id base_link --child-frame-id velodyne
+
+ros2 launch realsense2_camera rs_launch.py rgb_camera.color_profile:=320x240x30 enable_sync:=true align_depth.enable:=true enable_gyro:=true enable_accel:=true unite_imu_method:=2
+
+ros2 run tf2_ros static_transform_publisher --x 0.15 --y 0.0 --z 0.30 --roll 0 --pitch 0 --yaw 0 --frame-id base_link --child-frame-id camera_link
+
+ros2 run imu_filter_madgwick imu_filter_madgwick_node --ros-args -p use_mag:=false -p world_frame:=enu -p publish_tf:=false -r imu/data_raw:=/camera/camera/imu -r imu/data:=/imu/data
+
+ros2 launch rtabmap_launch rtabmap.launch.py frame_id:=base_link visual_odometry:=false icp_odometry:=true subscribe_rgbd:=true wait_for_transform:=0.5 approx_sync_max_interval:=0.5 rgbd_sync:=true rgb_topic:=/camera/camera/color/image_raw depth_topic:=/camera/camera/aligned_depth_to_color/image_raw camera_info_topic:=/camera/camera/color/camera_info subscribe_scan_cloud:=true scan_cloud_topic:=/velodyne_points imu_topic:=/imu/data wait_imu_to_init:=true approx_sync:=true qos:=2 odom_sensor_sync:=false topic_queue_size:=50 sync_queue_size:=50 rtabmap_viz:=false rviz:=false odom_args:="--Reg/Strategy 1 --Icp/VoxelSize 0.1 --IcpMaxCorrespondenceDistance 0.5 --ros-args -p deskewing:=true --Icp/Iterations 15 --Icp/PointToPlane true --Icp/PointToPlaneK 20 --Icp/CorrespondenceRatio 0.1 --OdomF2M/ScanMaxSize 15000 --OdomF2M/ScanSubtractRadius 0.1 --Odom/ScanKeyFrameThr0.6" args:="--Reg/Strategy 2 --Reg/Force3DoF true --Grid/Sensor 2 --Grid/3D false --Grid/RayTracing true --Grid/CellSize 0.05 --Grid/RangeMax 10.0 --Grid/MaxObstacleHeight 1.5 --Grid/DepthDecimation 4 --RGBD/NeighborLinkRefining true"
