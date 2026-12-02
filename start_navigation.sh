@@ -236,13 +236,13 @@ for node in /planner_server /controller_server /bt_navigator /velocity_smoother 
   check_active "$node"
 done
 
-# 12: Last screenshot confirms arduino_interface_node is the executable.
+# 12: Start the executable installed by the motor_interface package.
 # Never start it by default or send an autonomous goal automatically.
 if (( RUN_MOTOR )); then
   echo 'Motor interface requested for diagnostics only. Cancel all active goals.'
   read -r -p 'With physical motor drive STILL disabled, type YES to start the Arduino interface: ' confirm
   if [[ "$confirm" == YES ]]; then
-    start motor_interface ros2 run motor_interface arduino_interface_node
+    start motor_interface ros2 run motor_interface arduino_interface
     ros2 node info /motor_interface || true
     ros2 topic info /cmd_vel -v || true
   else
