@@ -16,9 +16,28 @@ ros2 launch waypoint_navigation live_slam_navigation.launch.py \
 
 Stop any previous mapping or navigation session before starting this launch. Motor control is off by default. With the motor drive disconnected, check that RViz shows the live map and robot pose, and that Nav2 has active lifecycle nodes. The collision monitor publishes its output on `/waypoint_navigation/cmd_vel`. The launch option `start_motor:=true` connects the included Arduino interface to that topic for a hardware run after the scan, odometry, TF, and stop behavior have been verified.
 
-- `rviz:=false` runs headless. On the base station, open `rviz/waypoints.rviz` from this package and use the robot’s ROS domain.
+- `rviz:=false` runs headless. On the base station, use the robot’s ROS domain and run the command below from the repository root.
 - `start_mapping:=false` uses an existing stack that publishes `/map`, `/scan`, reliable odometry, and the `map → odom → base_link` transforms. Set `odom_topic:=/odom` if that stack uses `/odom`, and `use_sim_time:=true` with a simulator publishing `/clock`.
 - `database_path:=/path/to/session.db` saves the RTAB-Map database to a new file or resumes an existing one. The default starts a fresh map in memory.
+
+```bash
+source /opt/ros/jazzy/setup.bash
+test -r src/waypoint_navigation/rviz/waypoints.rviz && \
+  rviz2 -d "$PWD/src/waypoint_navigation/rviz/waypoints.rviz"
+```
+
+## Check a missing map
+
+With the motors off and the launch running, use a second terminal on the robot with the same ROS environment. Check for an actual grid and transform.
+
+```bash
+timeout 15s ros2 topic echo /map --once --qos-durability transient_local --field info
+timeout 10s ros2 run tf2_ros tf2_echo map base_link
+```
+
+- If the robot receives neither, check the RTAB-Map and ICP logs. Run `ros2 topic list -t` on the robot and look for `/icp_odom`, `/velodyne_points`, `/imu/data`, and `/rtabmap/rgbd_image`.
+- If both checks work on the robot, repeat them on the base station. A remote-only failure points to ROS discovery or network settings. Compare `ROS_DOMAIN_ID` and check that discovery covers both computers.
+- If both checks work on the base station, verify RViz shows **Live Map** and **Robot Pose** in the Displays panel. A view with only **Grid** can mean RViz fell back to its default because the supplied file path was missing.
 
 ## Select the route in RViz
 

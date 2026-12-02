@@ -1,5 +1,11 @@
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, GroupAction, IncludeLaunchDescription, Shutdown
+from launch.actions import (
+    DeclareLaunchArgument,
+    GroupAction,
+    IncludeLaunchDescription,
+    ResetLaunchConfigurations,
+    Shutdown,
+)
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
@@ -43,6 +49,8 @@ def generate_launch_description():
                 ],
             ),
             GroupAction(actions=[
+                # RealSense validates every launch configuration in its scope.
+                ResetLaunchConfigurations(),
                 include_launch(
                     'realsense2_camera', 'rs_launch.py',
                     **{
