@@ -3,6 +3,7 @@ from launch.actions import (
     DeclareLaunchArgument,
     GroupAction,
     IncludeLaunchDescription,
+    LogInfo,
     ResetLaunchConfigurations,
     Shutdown,
 )
@@ -29,6 +30,7 @@ def include_launch(package, filename, **arguments):
 def generate_launch_description():
     use_sim_time = LaunchConfiguration('use_sim_time')
     odom_topic = LaunchConfiguration('odom_topic')
+    start_motor = LaunchConfiguration('start_motor')
     mapping = GroupAction(
         condition=IfCondition(LaunchConfiguration('start_mapping')),
         actions=[
@@ -164,7 +166,11 @@ def generate_launch_description():
             description='Start the physical sensors, ICP odometry and RTAB-Map.',
         ),
         DeclareLaunchArgument('rviz', default_value='true'),
-        DeclareLaunchArgument('start_motor', default_value='false'),
+        DeclareLaunchArgument(
+            'start_motor', default_value='false',
+            description='Start the Arduino interface on the collision monitor output.',
+        ),
+        LogInfo(msg=['Arduino interface requested (start_motor): ', start_motor]),
         mapping,
         GroupAction(actions=[
             include_launch(
@@ -188,7 +194,7 @@ def generate_launch_description():
         ),
         Node(
             package='motor_interface', executable='arduino_interface',
-            condition=IfCondition(LaunchConfiguration('start_motor')),
+            condition=IfCondition(start_motor),
             remappings=[('cmd_vel', VELOCITY_TOPIC)],
             output='screen',
         ),

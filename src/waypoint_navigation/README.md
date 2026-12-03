@@ -11,7 +11,7 @@ source /opt/ros/jazzy/setup.bash
 colcon build --symlink-install --packages-up-to waypoint_navigation
 source install/setup.bash
 ros2 launch waypoint_navigation live_slam_navigation.launch.py \
-  params_file:="$PWD/nav2_params.yaml"
+  params_file:="$PWD/nav2_config/nav2_params.yaml"
 ```
 
 Stop any previous mapping or navigation session before starting this launch. Motor control is off by default. With the motor drive disconnected, check that RViz shows the live map and robot pose, and that Nav2 has active lifecycle nodes. The collision monitor publishes its output on `/waypoint_navigation/cmd_vel`. The launch option `start_motor:=true` connects the included Arduino interface to that topic for a hardware run after the scan, odometry, TF, and stop behavior have been verified.
@@ -52,3 +52,27 @@ ros2 service call /waypoint_return/cancel std_srvs/srv/Trigger '{}'
 ```
 
 Goals must be in known free map cells. Nav2 plans each leg independently, so put waypoints at the corners or doorways you want to revisit. RTAB-Map loop closures can shift features relative to previously clicked map coordinates. If a stored waypoint is no longer free, the coordinator stops sending goals and clears the route.
+
+## Check a waypoint that produces no motion
+
+Keep physical motor drive power off while checking ROS commands. You can keep the Arduino connected by USB. To check the Arduino connection from ROS, add `start_motor:=true` to the robot launch and look for `Motor Interface Started` or a `/dev/ttyACM0` error.
+
+```bash
+ros2 param get /local_costmap/local_costmap voxel_layer.z_resolution
+ros2 topic info /waypoint_navigation/cmd_vel -v
+```
+
+The voxel resolution should be `0.125`. The velocity topic should show the collision monitor as a publisher and, when started, `/motor_interface` as a subscriber using `geometry_msgs/msg/Twist`.
+
+In separate robot terminals, start these listeners before clicking an outbound point in RViz.
+
+```bash
+ros2 topic echo /clicked_point --once
+ros2 topic echo /cmd_vel_smoothed
+ros2 topic echo /waypoint_navigation/cmd_vel
+ros2 topic echo /collision_monitor_state
+```
+
+- If the click arrives and the robot log shows a path passed to the controller, check the smoothed velocity and the Nav2 controller logs.
+- If the smoothed velocity is nonzero and the final command is zero, check the reported collision monitor state and `/scan`. `invalid source` points to missing or stale scan data or an unavailable sensor transform. A stand close to the robot can also register as an obstacle.
+- If the final command is nonzero and `/motor_interface` subscribes, check the Arduino interface log for serial errors. On a stand, ICP measures the stationary chassis and Nav2 may eventually fail its progress check.
