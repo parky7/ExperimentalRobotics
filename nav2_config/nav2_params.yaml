@@ -110,8 +110,8 @@ controller_server:
       vx_std: 0.2
       vy_std: 0.2
       wz_std: 0.4
-      vx_max: 0.5
-      vx_min: -0.35
+      vx_max: 0.25    #chaged from 0.5
+      vx_min: -0.25   #changed from 0.35
       vy_max: 0.5
       wz_max: 1.9
       iteration_count: 1
@@ -121,7 +121,7 @@ controller_server:
       gamma: 0.015
       motion_model: "DiffDrive"
       visualize: true
-      regenerate_noises: true
+      regenerate_noises: true 
       TrajectoryVisualizer:
         trajectory_step: 5
         time_step: 3
@@ -365,8 +365,8 @@ velocity_smoother:
     stamp_smoothed_velocity_with_smoothing_time: False
     scale_velocities: False
     feedback: "OPEN_LOOP"
-    max_velocity: [0.5, 0.0, 2.0]
-    min_velocity: [-0.5, 0.0, -2.0]
+    max_velocity: [0.25, 0.0, 1.0]
+    min_velocity: [-0.25, 0.0, -1.0]
     max_accel: [2.5, 0.0, 3.2]
     max_decel: [-2.5, 0.0, -3.2]
     odom_topic: "odom"

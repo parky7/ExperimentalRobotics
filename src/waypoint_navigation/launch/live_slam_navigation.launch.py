@@ -46,7 +46,7 @@ def generate_launch_description():
                 executable='static_transform_publisher',
                 name='velodyne_mount',
                 arguments=[
-                    '--x', '0', '--y', '0', '--z', '0.8',
+                    '--x', '0', '--y', '0', '--z', '0.8', '--yaw', '3.14159',
                     '--frame-id', 'base_link', '--child-frame-id', 'velodyne',
                 ],
             ),
