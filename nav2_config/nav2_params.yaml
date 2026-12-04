@@ -102,17 +102,17 @@ controller_server:
       time_steps: 56
       model_dt: 0.05
       batch_size: 2000
-      ax_max: 0.3
-      ax_min: -3.0
-      ay_max: 3.0
-      ay_min: -3.0
+      ax_max: 3.5
+      ax_min: -3.5
+      ay_max: 3.5
+      ay_min: -3.5
       az_max: 0.8
       vx_std: 0.2
       vy_std: 0.2
       wz_std: 0.4
-      vx_max: 0.15
-      vx_min: -0.15
-      vy_max: 0.5
+      vx_max: 2.0
+      vx_min: -2.0
+      vy_max: 2.0
       wz_max: 0.35
       iteration_count: 1
       prune_distance: 1.7
@@ -365,9 +365,9 @@ velocity_smoother:
     stamp_smoothed_velocity_with_smoothing_time: False
     scale_velocities: False
     feedback: "OPEN_LOOP"
-    max_velocity: [0.15, 0.0, 0.35]
-    min_velocity: [-0.15, 0.0, -0.35]
-    max_accel: [0.3, 0.0, 0.8]
+    max_velocity: [2.0, 0.0, 4.0]
+    min_velocity: [-2.0, 0.0, -4.0]
+    max_accel: [3.0, 0.0, 2.0]
     max_decel: [-2.5, 0.0, -3.2]
     odom_topic: "odom"
     odom_duration: 0.1
