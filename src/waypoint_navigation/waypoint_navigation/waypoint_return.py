@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from math import atan2, cos, floor, hypot, isfinite, sin
 
 from action_msgs.msg import GoalStatus
-from geometry_msgs.msg import PointStamped, PoseStamped
+from geometry_msgs.msg import PointStamped, PoseStamped, PoseWithCovarianceStamped
 from nav2_msgs.action import NavigateToPose
 from nav_msgs.msg import OccupancyGrid
 import rclpy
@@ -14,7 +14,9 @@ from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from rclpy.time import Time
+from rtabmap_msgs.srv import ResetPose
 from std_srvs.srv import Trigger
+from tf2_geometry_msgs import do_transform_pose
 from tf2_ros import Buffer, TransformException, TransformListener
 from visualization_msgs.msg import Marker, MarkerArray
 
@@ -34,7 +36,9 @@ class WaypointReturn(Node):
     def __init__(self):
         super().__init__('waypoint_return')
         self.declare_parameter('max_pose_age', 1.0)
-        self.declare_parameter('waypoint_behavior_tree', '')
+        self.declare_parameter('enable_icp_recovery', False)
+        self.declare_parameter('waypoint_position_tree', '')
+        self.declare_parameter('reverse_return_tree', '')
         self._map = None
         self._tf = Buffer(node=self)
         self._tf_listener = TransformListener(self._tf, self)
@@ -47,6 +51,10 @@ class WaypointReturn(Node):
         self._turnaround = None
         self._returning = False
         self._cancel_requested = False
+        self._tf_ready = False
+        self._healthy_since = None
+        self._reset_future = None
+        self._resume_after = None
 
         snapshot_qos = QoSProfile(
             depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
@@ -57,7 +65,10 @@ class WaypointReturn(Node):
         self.create_subscription(PointStamped, '/clicked_point', self._on_waypoint, 10)
         self.create_subscription(PointStamped, '/turnaround_point', self._on_turnaround, 10)
         self.create_service(Trigger, '~/cancel', self._cancel_mission)
-        self._publish_markers()
+        self.create_timer(0.2, self._watch_tf)
+        if self.get_parameter('enable_icp_recovery').value:
+            self._reset_icp = self.create_client(ResetPose, '/rtabmap/icp_odometry/reset_odom_to_pose')
+            self.create_subscription(PoseWithCovarianceStamped, '~/recovery_pose', self._recover_icp, 1)
         self.get_logger().info('Waiting for a live map and RViz waypoint clicks.')
 
     def _on_map(self, msg):
@@ -70,7 +81,10 @@ class WaypointReturn(Node):
         self._queue_click(msg, turnaround=True)
 
     def _queue_click(self, msg, *, turnaround):
-        if self._turnaround is not None or self._cancel_requested:
+        if not self._tf_ready:
+            self.get_logger().warning('Wait for fresh map → odom → base_link transforms before selecting a route.')
+            return
+        if self._turnaround_queued or self._cancel_requested:
             self.get_logger().warning('Wait for the current mission to finish before adding points.')
             return
         if msg.header.frame_id != 'map':
@@ -103,16 +117,93 @@ class WaypointReturn(Node):
         index = row * grid.info.width + column
         return index < len(grid.data) and grid.data[index] == 0
 
-    def _robot_pose(self):
-        tf = self._tf.lookup_transform('map', 'base_link', Time())
+    def _fresh_transform(self, target, source, *, allow_future=False):
+        tf = self._tf.lookup_transform(target, source, Time())
         clock = self.get_clock()
         stamp = Time.from_msg(tf.header.stamp, clock_type=clock.clock_type)
         age_seconds = (clock.now() - stamp).nanoseconds / 1e9
-        if age_seconds > self.get_parameter('max_pose_age').value:
-            raise ValueError(f'Robot pose is {age_seconds:.2f} seconds old.')
+        min_age = -0.2 if allow_future else 0.0  # RTAB-Map future-dates map → odom slightly.
+        if stamp.nanoseconds == 0 or not min_age <= age_seconds <= self.get_parameter('max_pose_age').value:
+            raise ValueError(f'{source} → {target} has an invalid timestamp or is {age_seconds:.2f} s old.')
+        return tf, stamp
+
+    def _robot_pose(self):
+        tf, _ = self._fresh_transform('map', 'base_link')
         translation = tf.transform.translation
         yaw = yaw_from_quaternion(tf.transform.rotation)
         return Waypoint(translation.x, translation.y, yaw)
+
+    def _watch_tf(self):
+        if self._reset_future is not None:
+            return
+        try:
+            _, stamp = self._fresh_transform('map', 'base_link')
+            if self._resume_after is not None and stamp <= self._resume_after:
+                raise ValueError('Waiting for odometry published after the ICP reset.')
+        except (TransformException, ValueError) as error:
+            if self._tf_ready:
+                self.get_logger().error(f'Localization lost. {error} Canceling the route and blocking new waypoints.')
+            self._tf_ready = False
+            self._healthy_since = None
+            if self._active is not None:
+                self._cancel_mission(None, Trigger.Response())
+            return
+
+        now = self.get_clock().now()
+        if self._healthy_since is None:
+            self._healthy_since = now
+        if (
+            not self._tf_ready and stamp > self._healthy_since and
+            (now - self._healthy_since).nanoseconds >= 1_000_000_000
+        ):
+            self._tf_ready = True
+            self._resume_after = None
+            self.get_logger().info('Localization is ready. Select a new waypoint in RViz.')
+
+    def _recover_icp(self, msg):
+        # This topic is only for an operator-supplied pose after securing the robot.
+        if self._tf_ready or self._active is not None or self._reset_future is not None:
+            self.get_logger().warning('ICP recovery requires a TF fault and an idle waypoint coordinator.')
+            return
+        now = self.get_clock().now()
+        stamp = Time.from_msg(msg.header.stamp, clock_type=now.clock_type)
+        if msg.header.frame_id != 'map' or not 0 <= (now - stamp).nanoseconds <= 2_000_000_000:
+            self.get_logger().warning('Recovery requires a fresh pose in the map frame.')
+            return
+        pose = msg.pose.pose
+        q = pose.orientation
+        if not (
+            isfinite(pose.position.x) and isfinite(pose.position.y) and
+            self._is_free(pose.position.x, pose.position.y) and
+            isfinite(q.z) and isfinite(q.w) and abs(q.z * q.z + q.w * q.w - 1.0) < 0.01 and
+            abs(q.x) < 0.01 and abs(q.y) < 0.01
+        ):
+            self.get_logger().warning('Set a planar recovery pose at the robot’s actual location in known free space.')
+            return
+        try:
+            map_to_odom, _ = self._fresh_transform('odom', 'map', allow_future=True)
+        except (TransformException, ValueError) as error:
+            self.get_logger().error(f'Cannot recover ICP without a fresh map-to-odom reference. {error}')
+            return
+        if not self._reset_icp.service_is_ready():
+            self.get_logger().error('ICP reset service is unavailable. Check that ICP odometry is running.')
+            return
+
+        seed = do_transform_pose(pose, map_to_odom)
+        request = ResetPose.Request(x=seed.position.x, y=seed.position.y, yaw=yaw_from_quaternion(seed.orientation))
+        self._reset()
+        self._healthy_since = None
+        self._resume_after = now
+        self._reset_future = self._reset_icp.call_async(request)
+        self._reset_future.add_done_callback(self._on_icp_reset)
+        self.get_logger().warning('ICP reset requested. Waiting for fresh TF before accepting a new route.')
+
+    def _on_icp_reset(self, future):
+        self._reset_future = None
+        try:
+            future.result()
+        except Exception as error:
+            self.get_logger().error(f'ICP reset failed. {error}')
 
     def _send_next_goal(self):
         if self._active is not None or not self._pending:
@@ -135,9 +226,13 @@ class WaypointReturn(Node):
             self.get_logger().info(f'Home recorded at ({robot.x:.2f}, {robot.y:.2f}).')
 
         dx, dy = waypoint.x - robot.x, waypoint.y - robot.y
-        yaw = waypoint.yaw
-        if yaw is None:
+        reverse_tree = self.get_parameter('reverse_return_tree').value if self._returning else ''
+        if reverse_tree:
+            yaw = robot.yaw
+        elif waypoint.yaw is None:
             yaw = atan2(dy, dx) if hypot(dx, dy) > 0.01 else robot.yaw
+        else:
+            yaw = waypoint.yaw
         pose = PoseStamped()
         pose.header.frame_id = 'map'
         pose.header.stamp = self.get_clock().now().to_msg()
@@ -147,11 +242,13 @@ class WaypointReturn(Node):
         pose.pose.orientation.w = cos(yaw / 2.0)
         goal = NavigateToPose.Goal()
         goal.pose = pose
-        if waypoint.yaw is None:
-            goal.behavior_tree = self.get_parameter('waypoint_behavior_tree').value
+        if reverse_tree:
+            goal.behavior_tree = reverse_tree
+        elif waypoint.yaw is None:
+            goal.behavior_tree = self.get_parameter('waypoint_position_tree').value
 
         self._active = waypoint
-        leg = 'Return' if self._returning else 'Outbound'
+        leg = 'Reverse return' if reverse_tree else 'Return' if self._returning else 'Outbound'
         self.get_logger().info(f'{leg} goal at ({waypoint.x:.2f}, {waypoint.y:.2f}).')
         self._nav.send_goal_async(goal).add_done_callback(self._on_goal_response)
 

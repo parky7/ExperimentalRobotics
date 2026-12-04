@@ -12,7 +12,7 @@ setup(
         (f'share/{package_name}', ['package.xml']),
         (f'share/{package_name}/launch', ['launch/live_slam_navigation.launch.py']),
         (f'share/{package_name}/behavior_trees', [
-            'behavior_trees/no_recovery.xml', 'behavior_trees/navigate_to_waypoint.xml',
+            'behavior_trees/navigate_waypoint.xml', 'behavior_trees/navigate_reverse.xml',
         ]),
         (f'share/{package_name}/rviz', ['rviz/waypoints.rviz']),
     ],

@@ -1,0 +1,8 @@
+<library path="fridgebot_controller">
+  <class type="fridgebot_controller::PoseTimedRotationShim" base_class_type="nav2_core::Controller">
+    <description>Align with the path using the measured base pose timestamp.</description>
+  </class>
+  <class type="fridgebot_controller::PoseTimedReversePath" base_class_type="nav2_core::Controller">
+    <description>Track a path in reverse with pose freshness and collision checks.</description>
+  </class>
+</library>
