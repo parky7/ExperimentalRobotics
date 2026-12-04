@@ -29,6 +29,16 @@ Visualization Manager:
       Show Axes: true
       Show Names: true
       Value: true
+    - Class: rviz_default_plugins/MarkerArray
+      Name: Waypoints
+      Enabled: true
+      Topic:
+        Depth: 1
+        Durability Policy: Transient Local
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /waypoint_return/markers
+      Value: true
     - Class: rviz_default_plugins/Map
       Name: Global Costmap
       Enabled: false

@@ -16,6 +16,7 @@ from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from rclpy.time import Time
 from std_srvs.srv import Trigger
 from tf2_ros import Buffer, TransformException, TransformListener
+from visualization_msgs.msg import Marker, MarkerArray
 
 
 @dataclass(frozen=True)
@@ -23,7 +24,6 @@ class Waypoint:
     x: float
     y: float
     yaw: float | None = None
-    turnaround: bool = False
 
 
 def yaw_from_quaternion(q):
@@ -34,6 +34,7 @@ class WaypointReturn(Node):
     def __init__(self):
         super().__init__('waypoint_return')
         self.declare_parameter('max_pose_age', 1.0)
+        self.declare_parameter('waypoint_behavior_tree', '')
         self._map = None
         self._tf = Buffer(node=self)
         self._tf_listener = TransformListener(self._tf, self)
@@ -43,18 +44,20 @@ class WaypointReturn(Node):
         self._home = None
         self._active = None
         self._goal_handle = None
-        self._turnaround_queued = False
+        self._turnaround = None
         self._returning = False
         self._cancel_requested = False
 
-        map_qos = QoSProfile(
+        snapshot_qos = QoSProfile(
             depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
             reliability=ReliabilityPolicy.RELIABLE,
         )
-        self.create_subscription(OccupancyGrid, '/map', self._on_map, map_qos)
+        self.create_subscription(OccupancyGrid, '/map', self._on_map, snapshot_qos)
+        self._markers = self.create_publisher(MarkerArray, '~/markers', snapshot_qos)
         self.create_subscription(PointStamped, '/clicked_point', self._on_waypoint, 10)
         self.create_subscription(PointStamped, '/turnaround_point', self._on_turnaround, 10)
         self.create_service(Trigger, '~/cancel', self._cancel_mission)
+        self._publish_markers()
         self.get_logger().info('Waiting for a live map and RViz waypoint clicks.')
 
     def _on_map(self, msg):
@@ -67,7 +70,7 @@ class WaypointReturn(Node):
         self._queue_click(msg, turnaround=True)
 
     def _queue_click(self, msg, *, turnaround):
-        if self._turnaround_queued or self._cancel_requested:
+        if self._turnaround is not None or self._cancel_requested:
             self.get_logger().warning('Wait for the current mission to finish before adding points.')
             return
         if msg.header.frame_id != 'map':
@@ -78,9 +81,12 @@ class WaypointReturn(Node):
             self.get_logger().warning('Select a known free cell on the live map.')
             return
 
-        self._pending.append(Waypoint(x, y, turnaround=turnaround))
-        self._turnaround_queued = turnaround
+        waypoint = Waypoint(x, y)
+        self._pending.append(waypoint)
+        if turnaround:
+            self._turnaround = waypoint
         self._send_next_goal()
+        self._publish_markers()
 
     def _is_free(self, x, y):
         grid = self._map
@@ -141,6 +147,8 @@ class WaypointReturn(Node):
         pose.pose.orientation.w = cos(yaw / 2.0)
         goal = NavigateToPose.Goal()
         goal.pose = pose
+        if waypoint.yaw is None:
+            goal.behavior_tree = self.get_parameter('waypoint_behavior_tree').value
 
         self._active = waypoint
         leg = 'Return' if self._returning else 'Outbound'
@@ -189,7 +197,8 @@ class WaypointReturn(Node):
             if not self._pending:
                 self._reset()
                 self.get_logger().info('Reached home.')
-        elif waypoint.turnaround:
+                return
+        elif waypoint is self._turnaround:
             self._returning = True
             self._pending.extend(reversed(self._visited))
             self._pending.append(self._home)
@@ -198,6 +207,7 @@ class WaypointReturn(Node):
             self._visited.append(waypoint)
 
         self._send_next_goal()
+        self._publish_markers()
 
     def _cancel_mission(self, _request, response):
         if not self._cancel_requested:
@@ -208,6 +218,7 @@ class WaypointReturn(Node):
                 self._cancel_requested = True
                 if self._goal_handle is not None:
                     self._goal_handle.cancel_goal_async().add_done_callback(self._on_cancel_response)
+                self._publish_markers()
         response.success = True
         response.message = (
             'Waiting for the active goal to finish canceling.'
@@ -234,9 +245,48 @@ class WaypointReturn(Node):
         self._home = None
         self._active = None
         self._goal_handle = None
-        self._turnaround_queued = False
+        self._turnaround = None
         self._returning = False
         self._cancel_requested = False
+        self._publish_markers()
+
+    def _publish_markers(self):
+        # Publish the whole route so a late RViz subscriber can draw it in one update.
+        clear = Marker()
+        clear.header.frame_id = 'map'
+        clear.id = -1
+        clear.action = Marker.DELETEALL
+        markers = MarkerArray(markers=[clear])
+
+        points = list(self._visited)
+        if self._returning:
+            points.append(self._turnaround)
+        else:
+            if self._active is not None:
+                points.append(self._active)
+            points.extend(self._pending)
+
+        for index, waypoint in enumerate(points):
+            marker = Marker()
+            marker.header.frame_id = 'map'
+            marker.ns = 'waypoints'
+            marker.id = index
+            marker.type = Marker.SPHERE
+            marker.action = Marker.ADD
+            marker.pose.position.x = waypoint.x
+            marker.pose.position.y = waypoint.y
+            marker.pose.position.z = 0.12
+            marker.pose.orientation.w = 1.0
+            diameter = 0.30 if waypoint is self._active else 0.22
+            marker.scale.x = marker.scale.y = marker.scale.z = diameter
+            marker.color.a = 1.0
+            if waypoint is self._turnaround:
+                marker.color.r, marker.color.g, marker.color.b = (1.0, 0.55, 0.05)
+            else:
+                marker.color.r, marker.color.g, marker.color.b = (0.10, 0.75, 1.0)
+            markers.markers.append(marker)
+
+        self._markers.publish(markers)
 
 
 def main(args=None):

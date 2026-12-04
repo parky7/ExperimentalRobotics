@@ -1,4 +1,5 @@
 #include "rclcpp/rclcpp.hpp"
+#include "rcl_interfaces/msg/parameter_descriptor.hpp"
 #include <algorithm>
 #include <cerrno>
 #include <cmath>
@@ -16,12 +17,22 @@ class MotorInterface : public rclcpp::Node
 public:
     MotorInterface() : Node("motor_interface")
     {
+        rcl_interfaces::msg::ParameterDescriptor turn_scale_descriptor;
+        turn_scale_descriptor.read_only = true;
+        left_turn_scale_ = declare_parameter("left_turn_scale", 1.0, turn_scale_descriptor);
+        right_turn_scale_ = declare_parameter("right_turn_scale", 1.0, turn_scale_descriptor);
+        if (!std::isfinite(left_turn_scale_) || left_turn_scale_ <= 0.0 ||
+            !std::isfinite(right_turn_scale_) || right_turn_scale_ <= 0.0) {
+            throw std::system_error(std::make_error_code(std::errc::invalid_argument),
+                                    "Turn scales must be finite and positive");
+        }
+
         rclcpp::QoS qos_profile(1); // history depth
         qos_profile.reliability(rclcpp::ReliabilityPolicy::BestEffort);
 
         motor_subscriber_ = this->create_subscription<geometry_msgs::msg::Twist>("cmd_vel", qos_profile, std::bind(&MotorInterface::motor_callback, this, std::placeholders::_1));
 
-        timer_ = this->create_wall_timer(std::chrono::milliseconds(150), std::bind(&MotorInterface::command_loop, this));
+        timer_ = this->create_wall_timer(std::chrono::milliseconds(50), std::bind(&MotorInterface::command_loop, this));
 
         serial_port_ = open("/dev/ttyACM0", O_RDWR | O_NOCTTY);
         if (serial_port_ == -1) {
@@ -65,21 +76,8 @@ private:
 
     static int wheel_command(double value)
     {
-        constexpr int min_wheel_command = 80;
         constexpr int deadzone = 5;
-
-        if(!std::isfinite(value)) return 0;
-
-        if (value >= max_wheel_command) return max_wheel_command;
-        if (value <= -max_wheel_command) return -max_wheel_command;
-
-        if (std::abs(value) < deadzone)
-            return 0;
-
-        if (std::abs(value) < min_wheel_command)
-            return value < 0 ? -min_wheel_command : min_wheel_command;
-        
-        return static_cast<int>(value);
+        return std::abs(value) < deadzone ? 0 : static_cast<int>(value);
     }
 
     void command_loop()
@@ -92,18 +90,20 @@ private:
 
         constexpr double radius_m = 0.07;
         constexpr double wheel_separation_m = 0.42;
+        constexpr double wheel_conversion = 504.0 / radius_m;
+        constexpr double turn_gain = 0.037;
         const double turn = wheel_separation_m * 5.0 * angular_v_ / 2.0;
-        double left = 0.04 * (504.0 / radius_m * (linear_v_ - turn));
-        double right = 0.034 * (504.0 / radius_m * (linear_v_ + turn));
+        double left = wheel_conversion * (0.04 * linear_v_ - turn_gain * left_turn_scale_ * turn);
+        double right = wheel_conversion * (0.034 * linear_v_ + turn_gain * right_turn_scale_ * turn);
         if (!std::isfinite(left) || !std::isfinite(right)) {
             has_command_ = false;
             send_command(0, 0);
             return;
         }
 
-        // Scale both wheels on a saturated curve to preserve the steering ratio.
+        // Preserve the wheel ratio when either side reaches the serial command limit.
         const double peak = std::max(std::abs(left), std::abs(right));
-        if (angular_v_ != 0.0 && std::abs(linear_v_) > std::abs(turn) && peak > max_wheel_command) {
+        if (peak > max_wheel_command) {
             left = left / peak * max_wheel_command;
             right = right / peak * max_wheel_command;
         }
@@ -132,6 +132,8 @@ private:
     rclcpp::TimerBase::SharedPtr timer_;
 
     int serial_port_;
+    double left_turn_scale_;
+    double right_turn_scale_;
     double linear_v_ = 0.0;
     double angular_v_ = 0.0;
     Clock::time_point last_command_{};

@@ -1,0 +1,13 @@
+<root BTCPP_format="4" main_tree_to_execute="NavigateToWaypoint">
+    <include path="no_recovery.xml" />
+    <BehaviorTree ID="NavigateToWaypoint">
+        <ReactiveFallback>
+            <GoalReached goal="{goal}" />
+            <Sequence>
+                <SubTree ID="NavigateWithoutRecovery" _autoremap="true" />
+                <!-- Verify the clicked position if NavFn planned to a nearby free cell. -->
+                <GoalReached goal="{goal}" />
+            </Sequence>
+        </ReactiveFallback>
+    </BehaviorTree>
+</root>

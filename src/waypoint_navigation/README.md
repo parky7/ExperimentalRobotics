@@ -63,21 +63,32 @@ The supplied top-down view has two **Publish Point** buttons. The **Tool Propert
 2. Click the **right Publish Point** button (`/turnaround_point`), then click the final outbound point. When Nav2 reports success there, the node returns through the successfully reached outbound waypoints in reverse order and finishes at the original home pose.
 3. To cancel the route, call the coordinator’s service. A goal failure or cancellation clears the mission. The next valid click starts a new route from the robot’s current location.
 
+The **Waypoints** display shows accepted clicks in cyan, with the turnaround point in orange and a larger marker on the active waypoint. The markers stay visible when RViz connects after a click and clear when the route returns home, is canceled, or fails. In an existing RViz layout, add a **MarkerArray** display on `/waypoint_return/markers` with **Reliable** reliability and **Transient Local** durability.
+
 ```bash
 ros2 service call /waypoint_return/cancel std_srvs/srv/Trigger '{}'
 ```
 
 Goals must be in known free map cells. Nav2 plans each leg independently, so put waypoints at the corners or doorways you want to revisit. RTAB-Map loop closures can shift features relative to previously clicked map coordinates. If a stored waypoint is no longer free, the coordinator stops sending goals and clears the route.
 
-## Check the mapping speed limits
+Clicked waypoints finish when the robot enters the `bt_navigator.goal_reached_tol` radius of 0.25 m. The final return leg uses `general_goal_checker` to reach the recorded home position and heading. A single click on `/clicked_point` drives one leg and waits for another click. The orange turnaround click starts automatic return once reached.
 
-In `nav2_config/nav2_params.yaml`, set `controller_server.ros__parameters.FollowPath.vx_max` and `vx_min` for forward and reverse command limits in m/s. Set `FollowPath.wz_max` for the turn command limit in rad/s and `FollowPath.az_max` for angular acceleration in rad/s². Match the first and third entries in `velocity_smoother.ros__parameters.max_velocity` and `min_velocity` to the linear and angular limits. The third entry in `max_accel` controls the smoother's angular acceleration. `behavior_server.ros__parameters.max_rotational_vel` sets the separate recovery-spin limit.
+## Tune the drive commands
 
-For sharp heading changes, the Nav2 Rotation Shim requests an in-place turn at up to `FollowPath.rotate_to_heading_angular_vel` (`0.65` rad/s) before handing the path to MPPI. With `FollowPath.rotate_to_heading_once` disabled, it checks alignment again when the path is replanned. The smoother's `deadband_velocity` zeros commands below the specified threshold. The Arduino interface scales down both wheel commands on curves when one would exceed the serial command limit, which preserves the steering ratio.
+The settings in `nav2_config/nav2_params.yaml` are starting values for this chassis. Tune the limits with the lab team using measured wheel response in both directions.
 
-The local and global `inflation_layer.inflation_radius` values set the obstacle cost margin to `0.50` m. The configured robot footprint radius is `0.22` m. The progress checker counts either `0.5` m of translation or about `14°` of rotation toward its 10-second progress deadline.
+| Setting | Effect |
+| --- | --- |
+| `FollowPath.vx_max`, `vx_min`, `wz_max` | MPPI commands up to 0.45 m/s forward, 0.35 m/s in reverse, and 0.9 rad/s in either turn direction. Match the signed bounds in `velocity_smoother.max_velocity` and `min_velocity`. |
+| `FollowPath.rotate_to_heading_angular_vel` | The Rotation Shim's in-place turn target is 0.85 rad/s. `max_angular_accel` controls its ramp. `behavior_server.min_rotational_vel` applies to the separate `Spin` behavior. |
+| `velocity_smoother.deadband_velocity` | Commands below 0.12 m/s linear or 0.22 rad/s angular in either direction are set to zero on that axis before collision monitoring. Values are ordered `[linear.x, linear.y, angular.z]`. |
+| `motor_interface.left_turn_scale`, `right_turn_scale` | Adjust the angular contribution to the left or right wheels. Both start at 1.0. If the right side still runs faster during an in-place turn, reduce `right_turn_scale` and relaunch. |
 
-After syncing the changes to the robot, rebuild with `colcon build --symlink-install --packages-up-to waypoint_navigation`. Verify `ros2 pkg prefix nav2_rotation_shim_controller` finds the Jazzy plugin before relaunching.
+The motor interface sends commands at 20 Hz and passes through small wheel commands above its serial deadzone, so slowing down near a waypoint or obstacle can produce smaller wheel commands. The controller's `min_x_velocity_threshold` and `min_theta_velocity_threshold` filter odometry readings. For an MPPI preference against weak commands, check whether the installed `nav2_mppi_controller/critics.xml` exports `VelocityDeadbandCritic`. When available, add it to `FollowPath.critics` and set `FollowPath.VelocityDeadbandCritic.deadband_velocities`. Start with a linear threshold and an angular value of zero to avoid encouraging turns on a straight leg.
+
+The local and global inflation radius is 0.50 m and the configured robot footprint radius is 0.22 m. The progress checker counts either 0.15 m of translation or about 14° of rotation toward its 10-second progress deadline.
+
+After syncing the changes to the robot, rebuild with `colcon build --symlink-install --packages-up-to waypoint_navigation` and source the overlay again. Verify `ros2 pkg prefix nav2_rotation_shim_controller` finds the Jazzy plugin before relaunching.
 
 Check the active settings from a second robot terminal with drive power off.
 
@@ -86,16 +97,17 @@ ros2 param get /controller_server FollowPath.vx_max
 ros2 param get /controller_server FollowPath.wz_max
 ros2 param get /controller_server FollowPath.rotate_to_heading_angular_vel
 ros2 param get /velocity_smoother max_velocity
+ros2 param get /velocity_smoother deadband_velocity
 ros2 topic echo /waypoint_navigation/cmd_vel
 ```
 
-With the repository settings, the smoother should report `[2.0, 0.0, 0.65]`. Verify the final commands while sending and canceling a waypoint. The robot's actual ground speed and minimum usable wheel command depend on the motors and Arduino firmware.
+With the repository settings, the smoother should report `[0.45, 0.0, 0.9]` for `max_velocity`. Verify the final commands while sending and canceling a waypoint. If a single cyan waypoint is still approached repeatedly, compare `/waypoint_navigation/cmd_vel` against `ros2 run tf2_ros tf2_echo map base_link` and check that the estimated pose actually enters the waypoint radius.
 
 ## Check a waypoint that produces no motion
 
 Keep physical motor drive power off while checking ROS commands. You can keep the Arduino connected by USB. To check the Arduino connection from ROS, add `start_motor:=true` to the robot launch and look for `Motor Interface Started` or a `/dev/ttyACM0` error.
 
-Add `motor_log_level:=debug` to see the signed wheel commands that the interface writes to the serial port. With the repository settings, a sustained in-place command at `+0.65` rad/s writes `left=-300 right=300`. A turn in the opposite direction reverses the signs. These values are serial commands. Wheel speed and motor current depend on the firmware and drive hardware.
+Add `motor_log_level:=debug` to see the signed wheel commands that the interface writes to the serial port. With the turn scales at 1.0, a sustained in-place command at `+0.85` rad/s writes `left=-237 right=237`. A turn in the opposite direction reverses the signs. These are serial commands. Wheel speed and motor current depend on the firmware and drive hardware.
 
 ```bash
 ros2 param get /local_costmap/local_costmap voxel_layer.z_resolution
@@ -115,5 +127,5 @@ ros2 topic echo /collision_monitor_state
 
 - If the click arrives and the robot log shows a path passed to the controller, check the smoothed velocity and the Nav2 controller logs.
 - If the smoothed velocity is nonzero and the final command is zero, check the reported collision monitor state and `/scan`. `invalid source` points to missing or stale scan data or an unavailable sensor transform. A stand close to the robot can also register as an obstacle.
-- Once TF is updating, use an outbound waypoint off to the side in open mapped space to check the turn command with drive power off. During an in-place turn, look for near-zero `linear.x` and a sustained `angular.z` on `/waypoint_navigation/cmd_vel`. If the interface logs `300` in magnitude on both wheels and the chassis still stalls under load, check how the Arduino firmware interprets the serial commands and have the drive and drivetrain checked under load.
+- Once TF is updating, use an outbound waypoint off to the side in open mapped space to check the turn command with drive power off. During an in-place turn, look for near-zero `linear.x` and a sustained `angular.z` on `/waypoint_navigation/cmd_vel`. If the serial commands match the expected values but the chassis stalls under load, have the lab team check how the Arduino firmware and motors respond in both turn directions.
 - If the final command is nonzero and `/motor_interface` subscribes, check the Arduino interface log for serial errors. On a stand, ICP measures the stationary chassis and Nav2 may eventually fail its progress check.

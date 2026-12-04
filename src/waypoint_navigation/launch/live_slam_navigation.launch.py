@@ -188,7 +188,12 @@ def generate_launch_description():
         ]),
         Node(
             package='waypoint_navigation', executable='waypoint_return', output='screen',
-            parameters=[{'use_sim_time': use_sim_time}],
+            parameters=[{
+                'use_sim_time': use_sim_time,
+                'waypoint_behavior_tree': PathJoinSubstitution([
+                    FindPackageShare('waypoint_navigation'), 'behavior_trees', 'navigate_to_waypoint.xml',
+                ]),
+            }],
             on_exit=Shutdown(reason='The waypoint return node exited.'),
         ),
         Node(
@@ -203,6 +208,7 @@ def generate_launch_description():
         Node(
             package='motor_interface', executable='arduino_interface',
             condition=IfCondition(start_motor),
+            parameters=[LaunchConfiguration('params_file')],
             remappings=[('cmd_vel', VELOCITY_TOPIC)],
             ros_arguments=['--log-level', LaunchConfiguration('motor_log_level')],
             output='screen',
