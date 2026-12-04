@@ -60,11 +60,16 @@ Goals must be in known free map cells. Nav2 plans each leg independently, so put
 
 In `nav2_config/nav2_params.yaml`, set `controller_server.ros__parameters.FollowPath.vx_max` and `vx_min` for forward and reverse command limits in m/s. Set `FollowPath.wz_max` for the turn command limit in rad/s and `FollowPath.az_max` for angular acceleration in rad/s². Match the first and third entries in `velocity_smoother.ros__parameters.max_velocity` and `min_velocity` to the linear and angular limits. The third entry in `max_accel` controls the smoother's angular acceleration. `behavior_server.ros__parameters.max_rotational_vel` sets the separate recovery-spin limit.
 
+For sharp heading changes at a new waypoint, the Nav2 Rotation Shim requests an in-place turn at up to `FollowPath.rotate_to_heading_angular_vel` before handing the path to MPPI. The smoother's `deadband_velocity` zeros commands below the specified threshold. The Arduino interface scales down both wheel commands on curves when one would exceed the serial command limit, which preserves the steering ratio.
+
+After syncing the changes to the robot, rebuild with `colcon build --symlink-install --packages-up-to waypoint_navigation`. Verify `ros2 pkg prefix nav2_rotation_shim_controller` finds the Jazzy plugin before relaunching.
+
 Check the active settings from a second robot terminal with drive power off.
 
 ```bash
 ros2 param get /controller_server FollowPath.vx_max
 ros2 param get /controller_server FollowPath.wz_max
+ros2 param get /controller_server FollowPath.rotate_to_heading_angular_vel
 ros2 param get /velocity_smoother max_velocity
 ros2 topic echo /waypoint_navigation/cmd_vel
 ```

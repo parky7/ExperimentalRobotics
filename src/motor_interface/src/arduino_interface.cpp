@@ -1,4 +1,5 @@
 #include "rclcpp/rclcpp.hpp"
+#include <algorithm>
 #include <cerrno>
 #include <cmath>
 #include <fcntl.h>
@@ -52,6 +53,7 @@ public:
 private:
     using Clock = std::chrono::steady_clock;
     static constexpr std::chrono::milliseconds command_timeout{500};
+    static constexpr int max_wheel_command = 300;
 
     void motor_callback(const geometry_msgs::msg::Twist::SharedPtr msg)
     {
@@ -63,8 +65,8 @@ private:
 
     static int wheel_command(double value)
     {
-        if (value >= 300.0) return 300;
-        if (value <= -300.0) return -300;
+        if (value >= max_wheel_command) return max_wheel_command;
+        if (value <= -max_wheel_command) return -max_wheel_command;
         return static_cast<int>(value);
     }
 
@@ -79,12 +81,19 @@ private:
         constexpr double radius_m = 0.07;
         constexpr double wheel_separation_m = 0.42;
         const double turn = wheel_separation_m * 9.0 * angular_v_ / 2.0;
-        const double left = 0.04 * (504.0 / radius_m * (linear_v_ - turn));
-        const double right = 0.034 * (504.0 / radius_m * (linear_v_ + turn));
+        double left = 0.04 * (504.0 / radius_m * (linear_v_ - turn));
+        double right = 0.034 * (504.0 / radius_m * (linear_v_ + turn));
         if (!std::isfinite(left) || !std::isfinite(right)) {
             has_command_ = false;
             send_command(0, 0);
             return;
+        }
+
+        // Scale both wheels on a saturated curve to preserve the steering ratio.
+        const double peak = std::max(std::abs(left), std::abs(right));
+        if (angular_v_ != 0.0 && std::abs(linear_v_) > std::abs(turn) && peak > max_wheel_command) {
+            left = left / peak * max_wheel_command;
+            right = right / peak * max_wheel_command;
         }
         send_command(wheel_command(left), wheel_command(right));
     }
