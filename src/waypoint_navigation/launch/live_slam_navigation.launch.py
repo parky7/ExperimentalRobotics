@@ -9,10 +9,12 @@ from launch.actions import (
 )
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
-from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
+from launch.substitutions import (
+    EqualsSubstitution, IfElseSubstitution, LaunchConfiguration, PathJoinSubstitution,
+)
 from launch_ros.actions import Node, SetParameter
 from launch_ros.substitutions import FindPackageShare
-from nav2_common.launch import RewrittenYaml
+from nav2_common.launch import ReplaceString, RewrittenYaml
 
 
 VELOCITY_TOPIC = '/waypoint_navigation/cmd_vel'
@@ -31,6 +33,7 @@ def generate_launch_description():
     use_sim_time = LaunchConfiguration('use_sim_time')
     odom_topic = LaunchConfiguration('odom_topic')
     start_motor = LaunchConfiguration('start_motor')
+    timing_trial = LaunchConfiguration('timing_trial')
     mapping = GroupAction(
         condition=IfCondition(LaunchConfiguration('start_mapping')),
         actions=[
@@ -46,7 +49,8 @@ def generate_launch_description():
                 executable='static_transform_publisher',
                 name='velodyne_mount',
                 arguments=[
-                    '--x', '0', '--y', '0', '--z', '0.8', '--yaw', '3.14159',
+                    '--x', '0', '--y', '0', '--z', '0.8',
+                    '--yaw', LaunchConfiguration('velodyne_yaw'),
                     '--frame-id', 'base_link', '--child-frame-id', 'velodyne',
                 ],
             ),
@@ -123,13 +127,17 @@ def generate_launch_description():
                     sync_queue_size='50',
                     rtabmap_viz='false',
                     rviz='false',
-                    odom_args=(
+                    odom_args=[
                         '--Reg/Strategy 1 --Icp/VoxelSize 0.1 '
                         '--Icp/MaxCorrespondenceDistance 0.5 --Icp/Iterations 15 '
                         '--Icp/PointToPlane true --Icp/PointToPlaneK 20 '
                         '--Icp/CorrespondenceRatio 0.1 --OdomF2M/ScanMaxSize 15000 '
-                        '--OdomF2M/ScanSubtractRadius 0.1 --Odom/ScanKeyFrameThr 0.6'
-                    ),
+                        '--OdomF2M/ScanSubtractRadius 0.1 --Odom/ScanKeyFrameThr 0.6',
+                        IfElseSubstitution(
+                            EqualsSubstitution(timing_trial, 'icp'),
+                            if_value=' --Icp/DownsamplingStep 2',
+                        ),
+                    ],
                     args=(
                         '--Reg/Strategy 2 --Reg/Force3DoF true --Grid/Sensor 2 '
                         '--Grid/3D false --Grid/RayTracing true --Grid/CellSize 0.05 '
@@ -141,8 +149,25 @@ def generate_launch_description():
         ],
     )
 
-    nav_params = RewrittenYaml(
+    # Only the live ICP stack needs pose-timed alignment. Respect other controller choices.
+    params_file = ReplaceString(
         source_file=LaunchConfiguration('params_file'),
+        replacements={
+            'nav2_rotation_shim_controller::RotationShimController':
+                'fridgebot_controller::PoseTimedRotationShim',
+        },
+    )
+    trial_params = IfElseSubstitution(
+        EqualsSubstitution(timing_trial, 'mppi'),
+        if_value=RewrittenYaml(
+            source_file=params_file,
+            param_rewrites={'controller_server.ros__parameters.FollowPath.batch_size': '1000'},
+            convert_types=True,
+        ),
+        else_value=params_file,
+    )
+    nav_params = RewrittenYaml(
+        source_file=trial_params,
         param_rewrites={
             'odom_topic': odom_topic,
             'planner_server.ros__parameters.GridBased.allow_unknown': 'false',
@@ -158,8 +183,12 @@ def generate_launch_description():
         DeclareLaunchArgument('use_sim_time', default_value='false'),
         DeclareLaunchArgument('odom_topic', default_value='/icp_odom'),
         DeclareLaunchArgument(
-            'velodyne_yaw', default_value='0.0',
+            'velodyne_yaw', default_value='3.14159',
             description='Yaw of the Velodyne mount relative to base_link, in radians.',
+        ),
+        DeclareLaunchArgument(
+            'timing_trial', default_value='baseline', choices=['baseline', 'icp', 'mppi'],
+            description='Use the supplied settings, downsample ICP by 2, or use 1000 MPPI samples.',
         ),
         DeclareLaunchArgument(
             'database_path', default_value='',
@@ -171,6 +200,10 @@ def generate_launch_description():
         ),
         DeclareLaunchArgument('rviz', default_value='true'),
         DeclareLaunchArgument(
+            'nav2_log_level', default_value=LaunchConfiguration('log_level', default='info'),
+            description='Nav2 logging level or logger rule, e.g. controller_server:=debug.',
+        ),
+        DeclareLaunchArgument(
             'start_motor', default_value='false',
             description='Start the Arduino interface on the collision monitor output.',
         ),
@@ -178,17 +211,24 @@ def generate_launch_description():
             'motor_log_level', default_value='info',
             description='Set to debug to log wheel commands written to the Arduino serial port.',
         ),
-        LogInfo(msg=['Arduino interface requested (start_motor): ', start_motor]),
+        LogInfo(msg=[
+            'Arduino interface requested (start_motor): ', start_motor,
+            ', timing trial: ', timing_trial,
+        ]),
         mapping,
         GroupAction(actions=[
             include_launch(
                 'nav2_bringup', 'navigation_launch.py',
                 params_file=nav_params, use_sim_time=use_sim_time, use_composition='False',
+                log_level=LaunchConfiguration('nav2_log_level'),
             ),
         ]),
         Node(
             package='waypoint_navigation', executable='waypoint_return', output='screen',
-            parameters=[{'use_sim_time': use_sim_time}],
+            parameters=[{
+                'use_sim_time': use_sim_time,
+                'enable_icp_recovery': LaunchConfiguration('start_mapping'),
+            }],
             on_exit=Shutdown(reason='The waypoint return node exited.'),
         ),
         Node(
