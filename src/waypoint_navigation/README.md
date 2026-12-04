@@ -42,6 +42,19 @@ timeout 10s ros2 run tf2_ros tf2_echo map base_link
 - If both checks work on the robot, repeat them on the base station. A remote-only failure points to ROS discovery or network settings. Compare `ROS_DOMAIN_ID` and check that discovery covers both computers.
 - If both checks work on the base station, verify RViz shows **Live Map** and **Robot Pose** in the Displays panel. A view with only **Grid** can mean RViz fell back to its default because the supplied file path was missing.
 
+## Check TF warnings with a visible map
+
+If RViz shows `map` and `odom` as OK while `base_link`, `velodyne`, and the camera frames warn, check the ICP odometry transform first. The sensor frames hang off `base_link`, so one missing or stale transform can affect the entire branch. Keep drive power off and run these from a second terminal on the robot.
+
+```bash
+timeout 10s ros2 run tf2_ros tf2_echo odom base_link
+timeout 10s ros2 run tf2_ros tf2_echo map base_link
+```
+
+- If `odom → base_link` is missing or its timestamps stop advancing, look for warnings from `/rtabmap/icp_odometry`. Check whether `/velodyne_points`, `/imu/data`, and `/icp_odom` are arriving with `ros2 topic hz <topic>`. ICP can still publish odometry messages when tracking is lost, so verify the TF timestamps too.
+- If `odom → base_link` updates but `map → base_link` fails, check for timestamp or extrapolation errors in `tf2_echo` and the RTAB-Map logs. Both dynamic transforms need overlapping timestamps.
+- If both transforms update on the robot, repeat the checks on the base station. Compare the ROS domain and discovery settings if the transforms fail only there. Check clock synchronization if the output reports timestamp errors.
+
 ## Select the route in RViz
 
 The supplied top-down view has two **Publish Point** buttons. The **Tool Properties** panel shows their topic names.
@@ -60,7 +73,9 @@ Goals must be in known free map cells. Nav2 plans each leg independently, so put
 
 In `nav2_config/nav2_params.yaml`, set `controller_server.ros__parameters.FollowPath.vx_max` and `vx_min` for forward and reverse command limits in m/s. Set `FollowPath.wz_max` for the turn command limit in rad/s and `FollowPath.az_max` for angular acceleration in rad/s². Match the first and third entries in `velocity_smoother.ros__parameters.max_velocity` and `min_velocity` to the linear and angular limits. The third entry in `max_accel` controls the smoother's angular acceleration. `behavior_server.ros__parameters.max_rotational_vel` sets the separate recovery-spin limit.
 
-For sharp heading changes at a new waypoint, the Nav2 Rotation Shim requests an in-place turn at up to `FollowPath.rotate_to_heading_angular_vel` before handing the path to MPPI. The smoother's `deadband_velocity` zeros commands below the specified threshold. The Arduino interface scales down both wheel commands on curves when one would exceed the serial command limit, which preserves the steering ratio.
+For sharp heading changes, the Nav2 Rotation Shim requests an in-place turn at up to `FollowPath.rotate_to_heading_angular_vel` (`0.65` rad/s) before handing the path to MPPI. With `FollowPath.rotate_to_heading_once` disabled, it checks alignment again when the path is replanned. The smoother's `deadband_velocity` zeros commands below the specified threshold. The Arduino interface scales down both wheel commands on curves when one would exceed the serial command limit, which preserves the steering ratio.
+
+The local and global `inflation_layer.inflation_radius` values set the obstacle cost margin to `0.50` m. The configured robot footprint radius is `0.22` m. The progress checker counts either `0.5` m of translation or about `14°` of rotation toward its 10-second progress deadline.
 
 After syncing the changes to the robot, rebuild with `colcon build --symlink-install --packages-up-to waypoint_navigation`. Verify `ros2 pkg prefix nav2_rotation_shim_controller` finds the Jazzy plugin before relaunching.
 
@@ -80,6 +95,8 @@ With the repository settings, the smoother should report `[2.0, 0.0, 0.65]`. Ver
 
 Keep physical motor drive power off while checking ROS commands. You can keep the Arduino connected by USB. To check the Arduino connection from ROS, add `start_motor:=true` to the robot launch and look for `Motor Interface Started` or a `/dev/ttyACM0` error.
 
+Add `motor_log_level:=debug` to see the signed wheel commands that the interface writes to the serial port. With the repository settings, a sustained in-place command at `+0.65` rad/s writes `left=-300 right=300`. A turn in the opposite direction reverses the signs. These values are serial commands. Wheel speed and motor current depend on the firmware and drive hardware.
+
 ```bash
 ros2 param get /local_costmap/local_costmap voxel_layer.z_resolution
 ros2 topic info /waypoint_navigation/cmd_vel -v
@@ -98,4 +115,5 @@ ros2 topic echo /collision_monitor_state
 
 - If the click arrives and the robot log shows a path passed to the controller, check the smoothed velocity and the Nav2 controller logs.
 - If the smoothed velocity is nonzero and the final command is zero, check the reported collision monitor state and `/scan`. `invalid source` points to missing or stale scan data or an unavailable sensor transform. A stand close to the robot can also register as an obstacle.
+- Once TF is updating, use an outbound waypoint off to the side in open mapped space to check the turn command with drive power off. During an in-place turn, look for near-zero `linear.x` and a sustained `angular.z` on `/waypoint_navigation/cmd_vel`. If the interface logs `300` in magnitude on both wheels and the chassis still stalls under load, check how the Arduino firmware interprets the serial commands and have the drive and drivetrain checked under load.
 - If the final command is nonzero and `/motor_interface` subscribes, check the Arduino interface log for serial errors. On a stand, ICP measures the stationary chassis and Nav2 may eventually fail its progress check.

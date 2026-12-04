@@ -174,6 +174,10 @@ def generate_launch_description():
             'start_motor', default_value='false',
             description='Start the Arduino interface on the collision monitor output.',
         ),
+        DeclareLaunchArgument(
+            'motor_log_level', default_value='info',
+            description='Set to debug to log wheel commands written to the Arduino serial port.',
+        ),
         LogInfo(msg=['Arduino interface requested (start_motor): ', start_motor]),
         mapping,
         GroupAction(actions=[
@@ -200,6 +204,7 @@ def generate_launch_description():
             package='motor_interface', executable='arduino_interface',
             condition=IfCondition(start_motor),
             remappings=[('cmd_vel', VELOCITY_TOPIC)],
+            ros_arguments=['--log-level', LaunchConfiguration('motor_log_level')],
             output='screen',
         ),
     ])
