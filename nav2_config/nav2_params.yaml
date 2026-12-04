@@ -106,14 +106,14 @@ controller_server:
       ax_min: -3.5
       ay_max: 3.5
       ay_min: -3.5
-      az_max: 0.8
+      az_max: 1.2
       vx_std: 0.2
       vy_std: 0.2
       wz_std: 0.4
       vx_max: 2.0
       vx_min: -2.0
       vy_max: 2.0
-      wz_max: 0.35
+      wz_max: 0.65
       iteration_count: 1
       prune_distance: 1.7
       transform_tolerance: 0.1
@@ -321,7 +321,7 @@ behavior_server:
     robot_base_frame: base_link
     transform_tolerance: 0.1
     simulate_ahead_time: 2.0
-    max_rotational_vel: 1.0
+    max_rotational_vel: 0.65
     min_rotational_vel: 0.4
     rotational_acc_lim: 3.2
 
@@ -365,9 +365,9 @@ velocity_smoother:
     stamp_smoothed_velocity_with_smoothing_time: False
     scale_velocities: False
     feedback: "OPEN_LOOP"
-    max_velocity: [2.0, 0.0, 4.0]
-    min_velocity: [-2.0, 0.0, -4.0]
-    max_accel: [3.0, 0.0, 2.0]
+    max_velocity: [2.0, 0.0, 0.65]
+    min_velocity: [-2.0, 0.0, -0.65]
+    max_accel: [3.0, 0.0, 1.2]
     max_decel: [-2.5, 0.0, -3.2]
     odom_topic: "odom"
     odom_duration: 0.1

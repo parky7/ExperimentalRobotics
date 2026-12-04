@@ -58,17 +58,18 @@ Goals must be in known free map cells. Nav2 plans each leg independently, so put
 
 ## Check the mapping speed limits
 
-The controller and the velocity smoother cap commands at 0.15 m/s and 0.35 rad/s in either direction. The Arduino interface converts those commands to integer wheel values and passes small values through. Rebuild `motor_interface` along with `waypoint_navigation` after copying the updated source to the robot.
+In `nav2_config/nav2_params.yaml`, set `controller_server.ros__parameters.FollowPath.vx_max` and `vx_min` for forward and reverse command limits in m/s. Set `FollowPath.wz_max` for the turn command limit in rad/s and `FollowPath.az_max` for angular acceleration in rad/s². Match the first and third entries in `velocity_smoother.ros__parameters.max_velocity` and `min_velocity` to the linear and angular limits. The third entry in `max_accel` controls the smoother's angular acceleration. `behavior_server.ros__parameters.max_rotational_vel` sets the separate recovery-spin limit.
 
 Check the active settings from a second robot terminal with drive power off.
 
 ```bash
 ros2 param get /controller_server FollowPath.vx_max
+ros2 param get /controller_server FollowPath.wz_max
 ros2 param get /velocity_smoother max_velocity
 ros2 topic echo /waypoint_navigation/cmd_vel
 ```
 
-The smoother should report `[0.15, 0.0, 0.35]`. Verify the final commands while sending and canceling a waypoint. The robot's actual ground speed and minimum usable wheel command depend on the motors and Arduino firmware.
+With the repository settings, the smoother should report `[2.0, 0.0, 0.65]`. Verify the final commands while sending and canceling a waypoint. The robot's actual ground speed and minimum usable wheel command depend on the motors and Arduino firmware.
 
 ## Check a waypoint that produces no motion
 
