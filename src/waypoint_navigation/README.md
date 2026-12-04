@@ -79,12 +79,14 @@ The settings in `nav2_config/nav2_params.yaml` are starting values for this chas
 
 | Setting | Effect |
 | --- | --- |
-| `FollowPath.vx_max`, `vx_min`, `wz_max` | MPPI commands up to 0.45 m/s forward, 0.35 m/s in reverse, and 0.9 rad/s in either turn direction. Match the signed bounds in `velocity_smoother.max_velocity` and `min_velocity`. |
+| `motor_interface.min_drive_wheel_command` | 80 Arduino counts on the lower-commanded wheel during straight motion. This is the measured forward minimum. Reverse uses the same value. |
+| `motor_interface.min_pivot_wheel_command` | 100 counts on the lower-commanded wheel during an in-place turn in either direction. Replace this trial value with the measured minimum that starts both sides from rest under load. |
+| `FollowPath.vx_max`, `vx_min`, `wz_max` | The controller and velocity smoother allow ±1.05 m/s and ±1.10 rad/s. These command limits reach the bridge’s 300-count ceiling with the default trims. Ground speed depends on the hardware. |
 | `FollowPath.rotate_to_heading_angular_vel` | The Rotation Shim's in-place turn target is 0.85 rad/s. `max_angular_accel` controls its ramp. `behavior_server.min_rotational_vel` applies to the separate `Spin` behavior. |
-| `velocity_smoother.deadband_velocity` | Commands below 0.12 m/s linear or 0.22 rad/s angular in either direction are set to zero on that axis before collision monitoring. Values are ordered `[linear.x, linear.y, angular.z]`. |
+| `velocity_smoother.deadband_velocity` | The smoother zeros each axis below 0.05 m/s or 0.05 rad/s in magnitude. Values are ordered `[linear.x, linear.y, angular.z]`. |
 | `motor_interface.left_turn_scale`, `right_turn_scale` | Adjust the angular contribution to the left or right wheels. Both start at 1.0. If the right side still runs faster during an in-place turn, reduce `right_turn_scale` and relaunch. |
 
-The motor interface sends commands at 20 Hz and passes through small wheel commands above its serial deadzone, so slowing down near a waypoint or obstacle can produce smaller wheel commands. The controller's `min_x_velocity_threshold` and `min_theta_velocity_threshold` filter odometry readings. For an MPPI preference against weak commands, check whether the installed `nav2_mppi_controller/critics.xml` exports `VelocityDeadbandCritic`. When available, add it to `FollowPath.critics` and set `FollowPath.VelocityDeadbandCritic.deadband_velocities`. Start with a linear threshold and an angular value of zero to avoid encouraging turns on a straight leg.
+The live launch sends `/cmd_vel_smoothed` through `/drive_command_filter`, then feeds `/waypoint_navigation/drive_request` to the collision monitor. With default trims, a small accepted forward request produces wheel commands of `94,80` in clear space. A small counterclockwise pivot produces `-100,100`. On arcs, both components scale together so the inside wheel can slow or stop. The filter respects the velocity limits loaded at launch and passes a zero request through. The collision monitor has the final say and can reduce either motion below the minimum or stop it. The Arduino interface sends that final command at 20 Hz.
 
 The local and global inflation radius is 0.50 m and the configured robot footprint radius is 0.22 m. The progress checker counts either 0.15 m of translation or about 14° of rotation toward its 10-second progress deadline.
 
@@ -98,10 +100,13 @@ ros2 param get /controller_server FollowPath.wz_max
 ros2 param get /controller_server FollowPath.rotate_to_heading_angular_vel
 ros2 param get /velocity_smoother max_velocity
 ros2 param get /velocity_smoother deadband_velocity
+ros2 param get /drive_command_filter min_drive_wheel_command
+ros2 param get /drive_command_filter min_pivot_wheel_command
+ros2 topic echo /waypoint_navigation/drive_request
 ros2 topic echo /waypoint_navigation/cmd_vel
 ```
 
-With the repository settings, the smoother should report `[0.45, 0.0, 0.9]` for `max_velocity`. Verify the final commands while sending and canceling a waypoint. If a single cyan waypoint is still approached repeatedly, compare `/waypoint_navigation/cmd_vel` against `ros2 run tf2_ros tf2_echo map base_link` and check that the estimated pose actually enters the waypoint radius.
+The smoother should report `[1.05, 0.0, 1.1]` for `max_velocity`. Check the final command while sending and canceling a waypoint. If a single cyan waypoint is approached repeatedly, compare `/waypoint_navigation/cmd_vel` against `ros2 run tf2_ros tf2_echo map base_link` and check that the estimated pose enters the waypoint radius.
 
 ## Check a waypoint that produces no motion
 

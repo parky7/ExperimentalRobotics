@@ -16,6 +16,7 @@ from nav2_common.launch import RewrittenYaml
 
 
 VELOCITY_TOPIC = '/waypoint_navigation/cmd_vel'
+DRIVE_REQUEST_TOPIC = '/waypoint_navigation/drive_request'
 
 
 def include_launch(package, filename, **arguments):
@@ -147,6 +148,7 @@ def generate_launch_description():
             'odom_topic': odom_topic,
             'planner_server.ros__parameters.GridBased.allow_unknown': 'false',
             'global_costmap.global_costmap.ros__parameters.static_layer.map_topic': '/map',
+            'collision_monitor.ros__parameters.cmd_vel_in_topic': DRIVE_REQUEST_TOPIC,
             'collision_monitor.ros__parameters.cmd_vel_out_topic': VELOCITY_TOPIC,
             'enable_stamped_cmd_vel': 'false',
         },
@@ -186,6 +188,19 @@ def generate_launch_description():
                 params_file=nav_params, use_sim_time=use_sim_time, use_composition='False',
             ),
         ]),
+        Node(
+            package='motor_interface', executable='drive_command_filter', output='screen',
+            # Read the same trims as the serial bridge and the same bounds as the smoother.
+            parameters=[
+                RewrittenYaml(
+                    source_file=LaunchConfiguration('params_file'), param_rewrites={},
+                    key_rewrites={source: 'drive_command_filter'},
+                )
+                for source in ('motor_interface', 'velocity_smoother')
+            ] + [{'use_sim_time': use_sim_time}],
+            remappings=[('drive_request', DRIVE_REQUEST_TOPIC)],
+            on_exit=Shutdown(reason='The drive command filter exited.'),
+        ),
         Node(
             package='waypoint_navigation', executable='waypoint_return', output='screen',
             parameters=[{
