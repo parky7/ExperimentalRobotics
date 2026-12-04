@@ -21,7 +21,7 @@ public:
 
         motor_subscriber_ = this->create_subscription<geometry_msgs::msg::Twist>("cmd_vel", qos_profile, std::bind(&MotorInterface::motor_callback, this, std::placeholders::_1));
 
-        timer_ = this->create_wall_timer(std::chrono::milliseconds(50), std::bind(&MotorInterface::command_loop, this));
+        timer_ = this->create_wall_timer(std::chrono::milliseconds(150), std::bind(&MotorInterface::command_loop, this));
 
         serial_port_ = open("/dev/ttyACM0", O_RDWR | O_NOCTTY);
         if (serial_port_ == -1) {
@@ -80,7 +80,7 @@ private:
 
         constexpr double radius_m = 0.07;
         constexpr double wheel_separation_m = 0.42;
-        const double turn = wheel_separation_m * 9.0 * angular_v_ / 2.0;
+        const double turn = wheel_separation_m * 5.0 * angular_v_ / 2.0;
         double left = 0.04 * (504.0 / radius_m * (linear_v_ - turn));
         double right = 0.034 * (504.0 / radius_m * (linear_v_ + turn));
         if (!std::isfinite(left) || !std::isfinite(right)) {
