@@ -65,9 +65,7 @@ private:
     {
         if (value >= 300.0) return 300;
         if (value <= -300.0) return -300;
-        const int speed = static_cast<int>(value);
-        if (speed == 0 || std::abs(speed) >= 100) return speed;
-        return speed < 0 ? -150 : 150;
+        return static_cast<int>(value);
     }
 
     void command_loop()

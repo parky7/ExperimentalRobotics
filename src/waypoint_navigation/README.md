@@ -56,6 +56,20 @@ ros2 service call /waypoint_return/cancel std_srvs/srv/Trigger '{}'
 
 Goals must be in known free map cells. Nav2 plans each leg independently, so put waypoints at the corners or doorways you want to revisit. RTAB-Map loop closures can shift features relative to previously clicked map coordinates. If a stored waypoint is no longer free, the coordinator stops sending goals and clears the route.
 
+## Check the mapping speed limits
+
+The controller and the velocity smoother cap commands at 0.15 m/s and 0.35 rad/s in either direction. The Arduino interface converts those commands to integer wheel values and passes small values through. Rebuild `motor_interface` along with `waypoint_navigation` after copying the updated source to the robot.
+
+Check the active settings from a second robot terminal with drive power off.
+
+```bash
+ros2 param get /controller_server FollowPath.vx_max
+ros2 param get /velocity_smoother max_velocity
+ros2 topic echo /waypoint_navigation/cmd_vel
+```
+
+The smoother should report `[0.15, 0.0, 0.35]`. Verify the final commands while sending and canceling a waypoint. The robot's actual ground speed and minimum usable wheel command depend on the motors and Arduino firmware.
+
 ## Check a waypoint that produces no motion
 
 Keep physical motor drive power off while checking ROS commands. You can keep the Arduino connected by USB. To check the Arduino connection from ROS, add `start_motor:=true` to the robot launch and look for `Motor Interface Started` or a `/dev/ttyACM0` error.
