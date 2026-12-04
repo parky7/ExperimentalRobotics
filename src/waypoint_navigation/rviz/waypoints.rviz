@@ -68,6 +68,9 @@ Visualization Manager:
       Single click: true
       Topic:
         Value: /turnaround_point
+    - Class: rviz_default_plugins/SetInitialPose
+      Topic:
+        Value: /waypoint_return/recovery_pose
   Transformation:
     Current:
       Class: rviz_default_plugins/TF

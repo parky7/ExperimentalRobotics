@@ -18,4 +18,10 @@ ament_target_dependencies(motion_command rclcpp std_msgs geometry_msgs)
 
 install(TARGETS arduino_interface motion_command DESTINATION lib/${PROJECT_NAME})
 
+if(BUILD_TESTING)
+  find_package(ament_cmake_gtest REQUIRED)
+  ament_add_gtest(uno_watchdog_test test/uno_watchdog_test.cpp)
+  target_include_directories(uno_watchdog_test PRIVATE test/stubs)
+endif()
+
 ament_package()

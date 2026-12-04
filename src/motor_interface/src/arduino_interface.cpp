@@ -124,8 +124,7 @@ private:
             }
             sent += static_cast<std::size_t>(count);
         }
-        RCLCPP_DEBUG_THROTTLE(this->get_logger(), *this->get_clock(), 250,
-                              "Wrote wheel commands left=%d right=%d", left, right);
+        RCLCPP_DEBUG(this->get_logger(), "Wrote wheel commands left=%d right=%d", left, right);
     }
 
     rclcpp::Subscription<geometry_msgs::msg::Twist>::SharedPtr motor_subscriber_;

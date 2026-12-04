@@ -1,33 +1,41 @@
 # Live RTAB-Map waypoint navigation
 
-The Jazzy launch starts the Velodyne, RealSense, IMU filter, and RTAB-Map pipeline from `commands`, plus Nav2 and the waypoint coordinator. RTAB-Map publishes `/map` and `map → odom`. Its ICP node publishes `/icp_odom` and `odom → base_link`. Nav2 uses the live occupancy grid and `/scan` from the Velodyne point cloud converter.
+Use `live_slam_navigation.launch.py` for the waypoint assignment. It starts the Velodyne, RealSense, IMU filter, RTAB-Map, Nav2, and the waypoint coordinator. RTAB-Map publishes `/map` and `map → odom`. ICP publishes `/icp_odom` and `odom → base_link`. Nav2 uses the live occupancy grid and the Velodyne-derived `/scan`. The repository's `start_navigation.sh` starts a separate saved-map/AMCL procedure. The `commands` file contains earlier manual startup commands.
 
 ## Build and launch
 
-Run from the repository root on the ROS 2 Jazzy machine. Source any overlay where your sensor and navigation packages are installed before building.
+Use the repository overlay on the robot. The parent `~/ros2_ws/install` contains an older motor binary. Physically isolate drive power and check for an existing stack before starting a new session. Coordinate any shutdown or restart with the team.
 
 ```bash
+cd ~/ros2_ws/ExperimentalRobotics
 source /opt/ros/jazzy/setup.bash
+export ROS_DOMAIN_ID=16
 colcon build --symlink-install --packages-up-to waypoint_navigation
 source install/setup.bash
+ros2 pkg prefix waypoint_navigation
+ros2 pkg prefix motor_interface
+ros2 node list --no-daemon --spin-time 3
+
+# After confirming the stack is down and drive power is isolated
 ros2 launch waypoint_navigation live_slam_navigation.launch.py \
-  params_file:="$PWD/nav2_config/nav2_params.yaml"
+  params_file:="$PWD/nav2_config/nav2_params.yaml" rviz:=false start_motor:=false
 ```
 
-Stop any previous mapping or navigation session before starting this launch. Motor control is off by default. With the motor drive disconnected, check that RViz shows the live map and robot pose, and that Nav2 has active lifecycle nodes. The collision monitor publishes its output on `/waypoint_navigation/cmd_vel`. The launch option `start_motor:=true` connects the included Arduino interface to that topic for a hardware run after the scan, odometry, TF, and stop behavior have been verified.
+Both package prefixes should be under `ExperimentalRobotics/install`. With the motor drive disconnected, check the live map, robot pose, and active Nav2 lifecycle nodes. Obtain explicit team approval before sending a goal, enabling motors, or testing motion. In an approved interface test, `start_motor:=true` connects the Arduino interface to the collision monitor output.
 
 - `rviz:=false` runs headless. On the base station, use the robot’s ROS domain and run the command below from the repository root.
 - `start_mapping:=false` uses an existing stack that publishes `/map`, `/scan`, reliable odometry, and the `map → odom → base_link` transforms. Set `odom_topic:=/odom` if that stack uses `/odom`, and `use_sim_time:=true` with a simulator publishing `/clock`.
 - `database_path:=/path/to/session.db` saves the RTAB-Map database to a new file or resumes an existing one. The default starts a fresh map in memory.
-- `velodyne_yaw:=3.141592653589793` applies a 180° rotation about the vertical axis for an upright, backwards-facing mount. The default is `0.0` radians.
+- `velodyne_yaw` defaults to `3.14159` radians, the previous run's 180° mounting transform. Supply the physically verified mounting yaw when it differs.
 
 ```bash
 source /opt/ros/jazzy/setup.bash
+export ROS_DOMAIN_ID=16
 test -r src/waypoint_navigation/rviz/waypoints.rviz && \
   rviz2 -d "$PWD/src/waypoint_navigation/rviz/waypoints.rviz"
 ```
 
-To check the mount with drive power off, start a fresh mapping session and temporarily set the RViz Fixed Frame to `base_link`. Add a **LaserScan** display on `/scan` with **Best Effort** reliability. An object placed in front of the chassis should appear on the red `+X` side of the `base_link` axes. Try the 180° yaw if the object appears on `−X` with the default yaw. Restore the Fixed Frame to `map` before publishing waypoints.
+With drive power off, set the RViz Fixed Frame to `base_link` and add a **LaserScan** display on `/scan` with **Best Effort** reliability. Place a visible target beyond 1 m in front, then left of the chassis. Expect it at `+X`, then `+Y`. Check the active yaw with `ros2 run tf2_ros tf2_echo base_link velodyne`. Restore the Fixed Frame to `map` before selecting waypoints.
 
 ## Check a missing map
 
@@ -55,6 +63,12 @@ timeout 10s ros2 run tf2_ros tf2_echo map base_link
 - If `odom → base_link` updates but `map → base_link` fails, check for timestamp or extrapolation errors in `tf2_echo` and the RTAB-Map logs. Both dynamic transforms need overlapping timestamps.
 - If both transforms update on the robot, repeat the checks on the base station. Compare the ROS domain and discovery settings if the transforms fail only there. Check clock synchronization if the output reports timestamp errors.
 
+## Recover from lost ICP tracking
+
+When the robot pose goes stale, the controller stops and the waypoint coordinator cancels any active route and blocks new clicks. If TF recovers on its own, new waypoints become available after a second of fresh feedback.
+
+If the map is still valid and the robot pose stays frozen, stop the robot and isolate drive power. In the supplied RViz layout, set Fixed Frame to **map** and use **2D Pose Estimate**. Confirm that the tool publishes to `/waypoint_return/recovery_pose`. Click the robot’s actual position and drag in the direction its chassis faces. The coordinator converts that pose into the odom frame, calls ICP’s reset service, and waits for TF newer than the reset request. Check that the scan and robot pose line up with the map before enabling drive or sending a new waypoint. Recovery requires a current `map → odom` transform and an available ICP reset service.
+
 ## Select the route in RViz
 
 The supplied top-down view has two **Publish Point** buttons. The **Tool Properties** panel shows their topic names.
@@ -69,51 +83,86 @@ ros2 service call /waypoint_return/cancel std_srvs/srv/Trigger '{}'
 
 Goals must be in known free map cells. Nav2 plans each leg independently, so put waypoints at the corners or doorways you want to revisit. RTAB-Map loop closures can shift features relative to previously clicked map coordinates. If a stored waypoint is no longer free, the coordinator stops sending goals and clears the route.
 
-## Check the mapping speed limits
+RViz clicks specify a position, including the turnaround point. The route advances after the robot reaches within 0.25 m of the requested point. Forward legs use forward motion and can turn to align with the path. They finish without a final heading adjustment. The normal forward return to the recorded home pose also checks the home heading.
 
-In `nav2_config/nav2_params.yaml`, set `controller_server.ros__parameters.FollowPath.vx_max` and `vx_min` for forward and reverse command limits in m/s. Set `FollowPath.wz_max` for the turn command limit in rad/s and `FollowPath.az_max` for angular acceleration in rad/s². Match the first and third entries in `velocity_smoother.ros__parameters.max_velocity` and `min_velocity` to the linear and angular limits. The third entry in `max_accel` controls the smoother's angular acceleration. `behavior_server.ros__parameters.max_rotational_vel` sets the separate recovery-spin limit.
+For an approved test on a route with verified rear obstacle coverage, add `reverse_return:=true` to the launch. The outbound legs and turnaround point use the usual controller. Once the robot reaches the turnaround point, the coordinator logs `Reverse return goal`. Return legs command up to 0.20 m/s in reverse and finish within the 0.25 m position tolerance. They use the costmap and collision monitor for backing up, and stop if the path calls for forward motion or the pose goes stale. Start with a straight outbound leg and a turnaround point so the route home lies directly behind the robot.
 
-For sharp heading changes, the Nav2 Rotation Shim requests an in-place turn at up to `FollowPath.rotate_to_heading_angular_vel` (`0.65` rad/s) before handing the path to MPPI. With `FollowPath.rotate_to_heading_once` disabled, it checks alignment again when the path is replanned. The smoother's `deadband_velocity` zeros commands below the specified threshold. The Arduino interface scales down both wheel commands on curves when one would exceed the serial command limit, which preserves the steering ratio.
+## Trace a reversal
 
-The local and global `inflation_layer.inflation_radius` values set the obstacle cost margin to `0.50` m. The configured robot footprint radius is `0.22` m. The progress checker counts either `0.5` m of translation or about `14°` of rotation toward its 10-second progress deadline.
-
-After syncing the changes to the robot, rebuild with `colcon build --symlink-install --packages-up-to waypoint_navigation`. Verify `ros2 pkg prefix nav2_rotation_shim_controller` finds the Jazzy plugin before relaunching.
-
-Check the active settings from a second robot terminal with drive power off.
+Use a second robot terminal with the same overlay and domain. Check the active configuration before interpreting velocities.
 
 ```bash
-ros2 param get /controller_server FollowPath.vx_max
+for n in controller_server planner_server bt_navigator velocity_smoother collision_monitor; do
+  ros2 lifecycle get "/$n"
+done
+ros2 action info /navigate_to_pose
+for t in /cmd_vel_nav /cmd_vel_smoothed /waypoint_navigation/cmd_vel /cmd_vel; do
+  ros2 topic info "$t" -v
+done
+ros2 param get /bt_navigator default_nav_to_pose_bt_xml
+ros2 param get /controller_server FollowPath.plugin
+ros2 param get /controller_server FollowPath.vx_min
 ros2 param get /controller_server FollowPath.wz_max
-ros2 param get /controller_server FollowPath.rotate_to_heading_angular_vel
 ros2 param get /velocity_smoother max_velocity
-ros2 topic echo /waypoint_navigation/cmd_vel
+ros2 param get /velocity_smoother deadband_velocity
+ros2 param get /collision_monitor cmd_vel_out_topic
 ```
 
-With the repository settings, the smoother should report `[2.0, 0.0, 0.65]`. Verify the final commands while sending and canceling a waypoint. The robot's actual ground speed and minimum usable wheel command depend on the motors and Arduino firmware.
+Expect active lifecycle nodes, the `no_recovery.xml` NavigateToPose tree, and one NavigateToPose server. The controller and behavior server both have endpoints on `/cmd_vel_nav`. The smoother writes `/cmd_vel_smoothed`, and the collision monitor publishes `geometry_msgs/msg/Twist` on `/waypoint_navigation/cmd_vel`. The motor-off launch should have no motor subscriber. In an approved interface session, `ros2 node info /motor_interface` should list the monitored topic. A standalone Arduino interface uses `/cmd_vel`.
 
-## Check a waypoint that produces no motion
+For a short shim trace, add `nav2_log_level:=controller_server:=debug` to the motor-off launch. This enables the controller's messages about rotating, failed heading lookups, and handoff. Use normal logging for performance comparisons. Start this recorder before an approved motor-off goal. In RViz select one known-free point ahead, then test a separate point requiring a turn. End the recorder with Ctrl+C in its own terminal. A stationary chassis eventually triggers the progress checker, so inspect the first commands and replans.
 
-Keep physical motor drive power off while checking ROS commands. You can keep the Arduino connected by USB. To check the Arduino connection from ROS, add `start_motor:=true` to the robot launch and look for `Motor Interface Started` or a `/dev/ttyACM0` error.
-
-Add `motor_log_level:=debug` to see the signed wheel commands that the interface writes to the serial port. With the repository settings, a sustained in-place command at `+0.65` rad/s writes `left=-300 right=300`. A turn in the opposite direction reverses the signs. These values are serial commands. Wheel speed and motor current depend on the firmware and drive hardware.
+During alignment from rest in clear space, check `/cmd_vel_nav` for zero linear speed and angular speed increasing in the requested direction. At 20 Hz with a 1.2 rad/s² angular acceleration limit, the first turn command is about ±0.06 rad/s, above the smoother's 0.05 rad/s angular deadband. Compare all three velocity stages before attributing a stopped wheel to the controller.
 
 ```bash
-ros2 param get /local_costmap/local_costmap voxel_layer.z_resolution
-ros2 topic info /waypoint_navigation/cmd_vel -v
+ros2 bag record -o "/tmp/fridgebot-trace-$(date +%Y%m%d-%H%M%S)" \
+  --include-hidden-topics --topics \
+  /clicked_point /turnaround_point /plan /cmd_vel_nav /cmd_vel_smoothed \
+  /waypoint_navigation/cmd_vel /collision_monitor_state /icp_odom /imu/data \
+  /scan /tf /tf_static /rosout /navigate_to_pose/_action/status \
+  /spin/_action/status /backup/_action/status
 ```
 
-The voxel resolution should be `0.125`. The velocity topic should show the collision monitor as a publisher and, when started, `/motor_interface` as a subscriber using `geometry_msgs/msg/Twist`.
+| First change in the trace | Follow-up |
+|---|---|
+| Raw `linear.x` or `angular.z` alternates | Compare path heading, robot heading, TF age, and spin/backup action status. The live shim checks the path at the measured pose timestamp, engages above 0.35 rad, and disengages at 0.15 rad. With `rotate_to_heading_once` enabled, replans to the same endpoint keep MPPI in control after alignment. The controller stops and retries on a pose older than `FollowPath.max_alignment_pose_age` (0.50 s), including after handoff to MPPI. |
+| Raw command is nonzero and smoothed command is zero | Compare each axis with its smoother deadband. The repository uses `[0.05, 0.0, 0.05]`. |
+| The final command drops below the smoothed command | Inspect collision-monitor state changes, scan age, footprint, and nearby returns. |
+| Final Twist is steady but the wheels reverse or stall | In an approved interface session add `motor_log_level:=debug`. The interface logs every completed serial write. Compare the wheel signs with physical rotation and odometry. |
 
-In separate robot terminals, start these listeners before clicking an outbound point in RViz.
+The configured MPPI longitudinal range is 0 to 3.5 m/s. The shim, MPPI, and the smoother cap the turn at 0.65 rad/s in either direction. The host converts final Twist to serial demand using `L = 288(v − 1.05ω)` and `R = 244.8(v + 1.05ω)`, with a 300-count cap. It scales saturated same-direction curves jointly, zeros magnitudes below 5, and raises magnitudes from 5 to below 80 to 80. For a final pure turn of +0.65 rad/s, expect `left=-196 right=167`. A straight +0.05 m/s gives `80,80`. A straight −0.05 gives `-80,-80`. Measure actual wheel response under load before changing compensation, gains, or limits.
+
+## Compare timing with drive power off
+
+Start with the default `timing_trial:=baseline`. Sample on the robot at idle and during an approved motor-off goal over comparable intervals. Measure one sensor topic at a time to limit the load imposed by the measurement.
+
+ICP odometry uses a 0.15 m voxel filter. To compare it against the previous 0.10 m filter, use `icp_voxel_size:=0.10` with the same course and launch settings. The scan used by the costmaps and collision monitor still comes directly from the Velodyne cloud. Costmaps wait up to 0.50 s for TF at the scan timestamp. The controller still stops when the robot pose exceeds its 0.50 s age limit.
 
 ```bash
-ros2 topic echo /clicked_point --once
-ros2 topic echo /cmd_vel_smoothed
-ros2 topic echo /waypoint_navigation/cmd_vel
-ros2 topic echo /collision_monitor_state
+for t in /velodyne_points /scan /camera/camera/imu /imu/data /icp_odom; do
+  echo "$t"
+  timeout -s INT 8 ros2 topic hz "$t" --window 30
+  timeout -s INT 8 ros2 topic delay "$t" --window 30
+done
+timeout -s INT 12 ros2 run tf2_ros tf2_monitor map base_link
+timeout -s INT 8 ros2 run tf2_ros tf2_echo base_link camera_imu_optical_frame
+pidstat -u -r -C 'icp_odometry|rtabmap|controller_serv|realsense' 1 60
 ```
 
-- If the click arrives and the robot log shows a path passed to the controller, check the smoothed velocity and the Nav2 controller logs.
-- If the smoothed velocity is nonzero and the final command is zero, check the reported collision monitor state and `/scan`. `invalid source` points to missing or stale scan data or an unavailable sensor transform. A stand close to the robot can also register as an obstacle.
-- Once TF is updating, use an outbound waypoint off to the side in open mapped space to check the turn command with drive power off. During an in-place turn, look for near-zero `linear.x` and a sustained `angular.z` on `/waypoint_navigation/cmd_vel`. If the interface logs `300` in magnitude on both wheels and the chassis still stalls under load, check how the Arduino firmware interprets the serial commands and have the drive and drivetrain checked under load.
-- If the final command is nonzero and `/motor_interface` subscribes, check the Arduino interface log for serial errors. On a stand, ICP measures the stationary chassis and Nav2 may eventually fail its progress check.
+The VLP-16 driver expects about 9.9 scans/s. Look for continuous input, overlapping dynamic TF timestamps, and successful transforms at replans. Compare these measurements with node logs for costmap scan drops, ICP update time, and controller deadline misses. Run `pidstat` in a separate terminal across the idle-to-goal transition.
+
+For an agreed relaunch, append one trial option to the motor-off launch command above. Use the same course and load for each comparison.
+
+| Option | When to try it | Verify the effective value |
+|---|---|---|
+| `timing_trial:=icp` | Incoming clouds are timely and ICP processing accounts for the lag. ICP takes every second point before voxel filtering. Mapping and collision monitoring still receive their usual input. | `ros2 param get /rtabmap/icp_odometry scan_downsampling_step` should return `2` (repository baseline `1`). |
+| `timing_trial:=mppi` | Profiling points to the controller. This trial uses 1000 trajectories. | `ros2 param get /controller_server FollowPath.batch_size` should return `1000` (repository baseline `2000`). |
+
+Return to baseline between trials. During a supervised powered comparison, verify measured forward distance and turn direction. A smoother result has fewer `base pose age` warnings, fewer wheel writes of `0,0` mid-leg, and fresh costmap scans. If input stamps are already late, investigate the sensor and clock first.
+
+## Supervised hardware acceptance
+
+1. **Board and stopping.** Identify the flashed Uno sketch and verify the physical stop. The repository contains a [watchdog-equipped Uno sketch](../motor_interface/firmware/robotSpeedCode/robotSpeedCode.ino) based on the robot computer's `~/Arduino/robotSpeedCode` copy. It accepts newline-terminated `left,right` at 115200 baud, drives M1 from left and M2 from negated right, and zeros both outputs after 500 ms without a complete valid frame. Building the ROS overlay does not install firmware. Verify board, shield, and polarity with the team before authorizing an upload. On a secured stand with the physical stop available, verify startup zero, commanded zero, loss of host input, and serial silence while the board stays powered. The host checks a 500 ms timeout every 150 ms; test the board timeout independently of host-generated zeros.
+2. **Direction and calibration.** With drive isolated and explicit approval, roll forward a measured distance and pivot left. Odometry should advance along the starting body frame's +X and report increasing yaw. In an approved powered test, verify individual wheel direction on the stand, then measure each wheel's breakaway and sustained response under load, straight speed, turn rate, acceleration, and stopping distance. Use those measurements to set motor compensation and matching MPPI/smoother limits. Confirm a reduced collision-monitor command reduces ground speed.
+3. **Obstacle coverage.** Measure the chassis outline against the local and global costmaps' 0.22 m radius. The upstream VLP-16 converter rejects ranges below 0.9 m; the LaserScan converter's 0.2 m minimum cannot restore those returns. With drive isolated, place targets at several heights and distances around the chassis and inspect both costmaps. Resolve gaps within the measured stopping envelope before floor navigation.
+4. **Route.** With the team supervising and motion explicitly approved, test straight, left, and right goals and check cancellation and stopping. Mark the starting position and heading, then run `A → B → turnaround → B → A → home`. Check for stable progress, correct leg order, and physical return within the configured 0.25 m and 0.25 rad home tolerances. A failed or canceled leg should clear the remaining route.

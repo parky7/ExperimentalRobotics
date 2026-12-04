@@ -11,6 +11,9 @@ setup(
         ('share/ament_index/resource_index/packages', ['resource/waypoint_navigation']),
         (f'share/{package_name}', ['package.xml']),
         (f'share/{package_name}/launch', ['launch/live_slam_navigation.launch.py']),
+        (f'share/{package_name}/behavior_trees', [
+            'behavior_trees/navigate_waypoint.xml', 'behavior_trees/navigate_reverse.xml',
+        ]),
         (f'share/{package_name}/rviz', ['rviz/waypoints.rviz']),
     ],
     install_requires=['setuptools'],
