@@ -65,8 +65,20 @@ private:
 
     static int wheel_command(double value)
     {
+        constexpr int min_wheel_command = 80;
+        constexpr int deadzone = 5;
+
+        if(!std::isfinite(value)) return 0;
+
         if (value >= max_wheel_command) return max_wheel_command;
         if (value <= -max_wheel_command) return -max_wheel_command;
+
+        if (std::abs(value) < deadzone)
+            return 0;
+
+        if (std::abs(value) < min_wheel_command)
+            return value < 0 ? -min_wheel_command : min_wheel_command;
+        
         return static_cast<int>(value);
     }
 
