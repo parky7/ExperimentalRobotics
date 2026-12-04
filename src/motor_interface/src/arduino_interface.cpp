@@ -78,7 +78,7 @@ private:
 
         constexpr double radius_m = 0.07;
         constexpr double wheel_separation_m = 0.42;
-        const double turn = wheel_separation_m * 3.0 * angular_v_ / 2.0;
+        const double turn = wheel_separation_m * 9.0 * angular_v_ / 2.0;
         const double left = 0.04 * (504.0 / radius_m * (linear_v_ - turn));
         const double right = 0.034 * (504.0 / radius_m * (linear_v_ + turn));
         if (!std::isfinite(left) || !std::isfinite(right)) {
