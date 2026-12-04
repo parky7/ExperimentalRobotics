@@ -46,7 +46,12 @@ def generate_launch_description():
                 executable='static_transform_publisher',
                 name='velodyne_mount',
                 arguments=[
+<<<<<<< HEAD
                     '--x', '0', '--y', '0', '--z', '0.8', '--yaw', '3.14159',
+=======
+                    '--x', '0', '--y', '0', '--z', '0.8',
+                    '--yaw', LaunchConfiguration('velodyne_yaw'),
+>>>>>>> refs/remotes/origin/main
                     '--frame-id', 'base_link', '--child-frame-id', 'velodyne',
                 ],
             ),
@@ -157,6 +162,10 @@ def generate_launch_description():
         DeclareLaunchArgument('params_file', description='Path to the repository nav2_params.yaml'),
         DeclareLaunchArgument('use_sim_time', default_value='false'),
         DeclareLaunchArgument('odom_topic', default_value='/icp_odom'),
+        DeclareLaunchArgument(
+            'velodyne_yaw', default_value='0.0',
+            description='Yaw of the Velodyne mount relative to base_link, in radians.',
+        ),
         DeclareLaunchArgument(
             'database_path', default_value='',
             description='RTAB-Map database path. Empty starts a fresh, in-memory map.',

@@ -19,12 +19,15 @@ Stop any previous mapping or navigation session before starting this launch. Mot
 - `rviz:=false` runs headless. On the base station, use the robot’s ROS domain and run the command below from the repository root.
 - `start_mapping:=false` uses an existing stack that publishes `/map`, `/scan`, reliable odometry, and the `map → odom → base_link` transforms. Set `odom_topic:=/odom` if that stack uses `/odom`, and `use_sim_time:=true` with a simulator publishing `/clock`.
 - `database_path:=/path/to/session.db` saves the RTAB-Map database to a new file or resumes an existing one. The default starts a fresh map in memory.
+- `velodyne_yaw:=3.141592653589793` applies a 180° rotation about the vertical axis for an upright, backwards-facing mount. The default is `0.0` radians.
 
 ```bash
 source /opt/ros/jazzy/setup.bash
 test -r src/waypoint_navigation/rviz/waypoints.rviz && \
   rviz2 -d "$PWD/src/waypoint_navigation/rviz/waypoints.rviz"
 ```
+
+To check the mount with drive power off, start a fresh mapping session and temporarily set the RViz Fixed Frame to `base_link`. Add a **LaserScan** display on `/scan` with **Best Effort** reliability. An object placed in front of the chassis should appear on the red `+X` side of the `base_link` axes. Try the 180° yaw if the object appears on `−X` with the default yaw. Restore the Fixed Frame to `map` before publishing waypoints.
 
 ## Check a missing map
 
