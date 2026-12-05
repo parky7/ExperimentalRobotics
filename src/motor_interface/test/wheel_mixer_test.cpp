@@ -11,9 +11,9 @@ using motor_interface::YawRateLoop;
 using motor_interface::mix_wheels;
 
 // Speeds from nav2_params.yaml.
-constexpr double slowest_drive = 0.14;
-constexpr double fastest_drive = 0.20;
-constexpr double turn_rate = 0.35;
+constexpr double slowest_drive = 0.12;
+constexpr double fastest_drive = 0.17;
+constexpr double turn_rate = 0.32;
 
 TEST(WheelMixer, StopsForZeroAndNegligibleCommands)
 {
@@ -82,7 +82,7 @@ TEST(WheelMixer, SaturationKeepsTheWheelRatio)
 {
   const auto wheels = mix_wheels(3.5, 0.0, 0.0, WheelCalibration{});
   EXPECT_EQ(wheels.left, 300);
-  EXPECT_NEAR(wheels.right / 300.0, (244.8 * 3.5 + 80.0) / (288.0 * 3.5 + 94.0), 0.01);
+  EXPECT_NEAR(wheels.right / 300.0, (200.0 * 3.5 + 80.0) / (235.0 * 3.5 + 94.0), 0.01);
 }
 
 TEST(WheelMixer, StopsWhenTheMixOverflows)

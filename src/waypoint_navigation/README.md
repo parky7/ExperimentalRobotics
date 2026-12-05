@@ -77,7 +77,9 @@ The supplied top-down view has two **Publish Point** buttons. The **Tool Propert
 2. Click the **right Publish Point** button (`/turnaround_point`), then click the final outbound point. When Nav2 reports success there, the node returns through the successfully reached outbound waypoints in reverse order and finishes at the original home pose.
 3. To cancel the route, call the coordinator’s service. A goal failure or cancellation clears the mission. The next valid click starts a new route from the robot’s current location.
 
-The **Waypoints** display shows accepted clicks in cyan, with the turnaround point in orange and a larger marker on the active waypoint. The markers stay visible when RViz connects after a click and clear when the route returns home, is canceled, or fails. In an existing RViz layout, add a **MarkerArray** display on `/waypoint_return/markers` with **Reliable** reliability and **Transient Local** durability.
+The **Waypoints** display labels each stop: green for `Home`, blue numbers for the waypoints, and orange for `Turnaround`. The disc for the current goal is larger. The **Robot Trace** display draws where the robot has driven as a purple line, using its pose on the map at the time. Both stay visible after the robot gets home, and a new route replaces them. Canceling or failing a route clears the waypoints and leaves the trace.
+
+These displays are part of `rviz/waypoints.rviz`. In another RViz layout, add a **MarkerArray** display on `/waypoint_return/markers` and a **Path** display on `/waypoint_return/trace`, both with **Reliable** reliability and **Transient Local** durability.
 
 ```bash
 ros2 service call /waypoint_return/cancel std_srvs/srv/Trigger '{}'
@@ -95,7 +97,7 @@ To drive every leg forward and turn around instead, add `reverse_return:=false` 
 
 A wheel does not move until its command passes the breakaway count, and how many counts a turn needs depends on the floor. `arduino_interface` starts from these counts and then adjusts the turn until the RealSense gyro reads the requested yaw rate:
 
-- **Driving:** `left = left_breakaway + 288 |v| − turn` and `right = right_breakaway + 244.8 |v| + turn`, with the signs flipped in reverse. Neither side drops below its breakaway count. The outer side gets the rest of the turn.
+- **Driving:** `left = left_breakaway + 235 |v| − turn` and `right = right_breakaway + 200 |v| + turn`, with the signs flipped in reverse. Neither side drops below its breakaway count. The outer side gets the rest of the turn.
 - **Turning in place:** each side gets its breakaway count plus the turn, in opposite directions.
 - **`turn`** is `turn_gain × ω` plus a gyro correction of up to 120 counts. Without recent `/imu/data`, or with `yaw_feedback: false`, the correction is zero.
 
@@ -103,25 +105,25 @@ Both sides scale down together above 300, but a driving side stays at its breaka
 
 | Command | Left | Right |
 |---|---|---|
-| Forward 0.20 m/s | 152 | 129 |
-| Forward 0.14 m/s, the slowest planned speed | 134 | 114 |
-| Reverse 0.20 m/s | -152 | -129 |
-| Forward 0.20 m/s, turning right at 0.30 rad/s | 197 | 84 |
-| Turn in place at +0.35 rad/s | -147 | 133 |
+| Forward 0.17 m/s | 134 | 114 |
+| Forward 0.12 m/s, the slowest planned speed | 122 | 104 |
+| Reverse 0.17 m/s | -134 | -114 |
+| Forward 0.17 m/s, turning right at 0.30 rad/s | 190 | 80 |
+| Turn in place at +0.32 rad/s | -142 | 128 |
 
 `right_breakaway` was measured driving forward. `left_breakaway` is scaled from it, and `turn_gain` is an estimate. Check them on the floor you will run on, with the team supervising, clear space around the robot, and the physical stop in hand. Start the launch with `start_motor:=true motor_log_level:=motor_interface:=debug` and send no waypoints. Publish one command at a time to the motor topic, which bypasses the collision monitor, and watch the measured speed in another terminal.
 
 ```bash
 # Stop with Ctrl+C. The motors stop 0.5 s after the last message.
-ros2 topic pub -r 10 /waypoint_navigation/cmd_vel geometry_msgs/msg/Twist '{angular: {z: 0.35}}'
-ros2 topic pub -r 10 /waypoint_navigation/cmd_vel geometry_msgs/msg/Twist '{linear: {x: 0.14}}'
-ros2 topic pub -r 10 /waypoint_navigation/cmd_vel geometry_msgs/msg/Twist '{linear: {x: -0.14}}'
+ros2 topic pub -r 10 /waypoint_navigation/cmd_vel geometry_msgs/msg/Twist '{angular: {z: 0.32}}'
+ros2 topic pub -r 10 /waypoint_navigation/cmd_vel geometry_msgs/msg/Twist '{linear: {x: 0.12}}'
+ros2 topic pub -r 10 /waypoint_navigation/cmd_vel geometry_msgs/msg/Twist '{linear: {x: -0.12}}'
 
 ros2 topic echo /icp_odom --field twist.twist
 ```
 
-1. Drive at ±0.14 m/s. If a wheel does not turn, raise its breakaway by 10. If the robot lurches or runs well above 0.14 m/s, lower both.
-2. Turn at ±0.35 rad/s. All four wheels should turn, and the log line `Requested v=… w=… gyro w=… trim=…` should show the gyro settling near the request within about two seconds. If the trim stays at 120 and the robot does not turn, raise `turn_gain` by 50. If it jumps at the start, lower `turn_gain` by 25.
+1. Drive at ±0.12 m/s. If a wheel does not turn, raise its breakaway by 10. If the robot lurches or runs well above 0.12 m/s, lower both.
+2. Turn at ±0.32 rad/s. All four wheels should turn, and the log line `Requested v=… w=… gyro w=… trim=…` should show the gyro settling near the request within about two seconds. If the trim stays at 120 and the robot does not turn, raise `turn_gain` by 50. If it jumps at the start, lower `turn_gain` by 25.
 3. If the log says `The gyro reports the opposite turn`, set `yaw_feedback: false` and check `/imu/data`. At rest its acceleration should point up.
 
 Edit the `motor_interface` section of `nav2_params.yaml` and restart the launch after each change. These values are read at startup. Raise speed limits only after these commands match the measured motion.
@@ -152,7 +154,7 @@ Expect active lifecycle nodes, the `no_recovery.xml` NavigateToPose tree, and on
 
 For a short shim trace, add `nav2_log_level:=controller_server:=debug` to the motor-off launch. This enables the controller's messages about rotating, failed heading lookups, and handoff. Use normal logging for performance comparisons. Start this recorder before an approved motor-off goal. In RViz select one known-free point ahead, then test a separate point requiring a turn. End the recorder with Ctrl+C in its own terminal. A stationary chassis eventually triggers the progress checker, so inspect the first commands and replans.
 
-During alignment from rest in clear space, check `/cmd_vel_nav` for zero linear speed and angular speed in the requested direction. The controller requests ±0.35 rad/s at once. The smoother ramps to it at 0.6 rad/s², so `/cmd_vel_smoothed` starts near ±0.03 rad/s, above its 0.02 rad/s angular deadband. Compare all three velocity stages before attributing a stopped wheel to the controller.
+During alignment from rest in clear space, check `/cmd_vel_nav` for zero linear speed and angular speed in the requested direction. The controller requests ±0.32 rad/s at once. The smoother ramps to it at 0.6 rad/s², so `/cmd_vel_smoothed` starts near ±0.03 rad/s, above its 0.02 rad/s angular deadband. Compare all three velocity stages before attributing a stopped wheel to the controller.
 
 ```bash
 ros2 bag record -o "/tmp/fridgebot-trace-$(date +%Y%m%d-%H%M%S)" \
@@ -170,7 +172,7 @@ ros2 bag record -o "/tmp/fridgebot-trace-$(date +%Y%m%d-%H%M%S)" \
 | The final command drops below the smoothed command | Inspect collision-monitor state changes, scan age, footprint, and nearby returns. |
 | Final Twist is steady but the wheels reverse or stall | In an approved interface session add `motor_log_level:=motor_interface:=debug`. The interface logs every completed serial write. Compare the wheel signs with physical rotation and odometry. |
 
-Both controllers drive at 0.14 to 0.20 m/s and turn in place at 0.35 rad/s. The smoother caps the final command at ±0.25 m/s and ±0.35 rad/s. See [Calibrate the motors](#calibrate-the-motors) for the wheel counts to expect at each speed.
+Both controllers drive at 0.12 to 0.17 m/s and turn in place at 0.32 rad/s. The smoother caps the final command at ±0.25 m/s and ±0.32 rad/s. See [Calibrate the motors](#calibrate-the-motors) for the wheel counts to expect at each speed.
 
 ## Compare timing with drive power off
 

@@ -33,8 +33,8 @@ inline WheelCounts mix_wheels(
     double linear, double angular, double yaw_trim, const WheelCalibration & calibration)
 {
     // The left motor needs more counts than the right to drive straight.
-    constexpr double left_counts_per_mps = 288.0;
-    constexpr double right_counts_per_mps = 244.8;
+    constexpr double left_counts_per_mps = 235.0;
+    constexpr double right_counts_per_mps = 200.0;
     const bool driving = std::abs(linear) >= min_linear;
     if (!driving && std::abs(angular) < min_angular) return {0, 0};
 

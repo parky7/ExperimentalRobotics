@@ -7,7 +7,7 @@ from math import atan2, cos, floor, hypot, isfinite, sin
 from action_msgs.msg import GoalStatus
 from geometry_msgs.msg import PointStamped, PoseStamped, PoseWithCovarianceStamped
 from nav2_msgs.action import NavigateToPose
-from nav_msgs.msg import OccupancyGrid
+from nav_msgs.msg import OccupancyGrid, Path
 import rclpy
 from rclpy.action import ActionClient
 from rclpy.executors import ExternalShutdownException
@@ -67,6 +67,9 @@ class WaypointReturn(Node):
         )
         self.create_subscription(OccupancyGrid, '/map', self._on_map, snapshot_qos)
         self._markers = self.create_publisher(MarkerArray, '~/markers', snapshot_qos)
+        self._trace = Path()
+        self._trace.header.frame_id = 'map'
+        self._trace_publisher = self.create_publisher(Path, '~/trace', snapshot_qos)
         self.create_subscription(PointStamped, '/clicked_point', self._on_waypoint, 10)
         self.create_subscription(PointStamped, '/turnaround_point', self._on_turnaround, 10)
         self.create_service(Trigger, '~/cancel', self._cancel_mission)
@@ -142,7 +145,7 @@ class WaypointReturn(Node):
         if self._reset_future is not None:
             return
         try:
-            _, stamp = self._fresh_transform('map', 'base_link')
+            tf, stamp = self._fresh_transform('map', 'base_link')
             if self._resume_after is not None and stamp <= self._resume_after:
                 raise ValueError('Waiting for odometry published after the ICP reset.')
         except (TransformException, ValueError) as error:
@@ -169,6 +172,24 @@ class WaypointReturn(Node):
                 self._publish_markers()
             else:
                 self.get_logger().info('Localization is ready. Select a new waypoint in RViz.')
+        if self._tf_ready:
+            self._record_trace(tf.transform)
+
+    def _record_trace(self, transform):
+        x, y = transform.translation.x, transform.translation.y
+        if self._trace.poses:
+            last = self._trace.poses[-1].pose.position
+            if hypot(x - last.x, y - last.y) < 0.05:
+                return
+        pose = PoseStamped()
+        pose.header.frame_id = 'map'
+        pose.pose.position.x = x
+        pose.pose.position.y = y
+        pose.pose.position.z = 0.05  # Draw above the map.
+        pose.pose.orientation = transform.rotation
+        self._trace.poses.append(pose)
+        del self._trace.poses[:-2000]  # Keep the last 100 m.
+        self._trace_publisher.publish(self._trace)
 
     def _hold_route(self):
         if self._holding or self._cancel_requested:
@@ -240,6 +261,7 @@ class WaypointReturn(Node):
             return
         if self._home is None:
             self._home = robot
+            self._trace.poses.clear()  # Each route starts a new trace.
             self.get_logger().info(f'Home recorded at ({robot.x:.2f}, {robot.y:.2f}).')
 
         dx, dy = waypoint.x - robot.x, waypoint.y - robot.y
@@ -323,7 +345,8 @@ class WaypointReturn(Node):
         self._goal_handle = None
         if self._returning:
             if not self._pending:
-                self._reset()
+                self._publish_markers()
+                self._reset(keep_markers=True)  # Show the finished route until the next one starts.
                 self.get_logger().info('Reached home.')
                 return
         else:
@@ -379,7 +402,7 @@ class WaypointReturn(Node):
         self._reset()
         self.get_logger().error(f'{reason} Route cleared.')
 
-    def _reset(self):
+    def _reset(self, *, keep_markers=False):
         self._pending.clear()
         self._visited.clear()
         self._reversed_legs.clear()
@@ -390,7 +413,8 @@ class WaypointReturn(Node):
         self._returning = False
         self._cancel_requested = False
         self._holding = False
-        self._publish_markers()
+        if not keep_markers:
+            self._publish_markers()
 
     def _publish_markers(self):
         # Publish the whole route so a late RViz subscriber can draw it in one update.
@@ -408,27 +432,43 @@ class WaypointReturn(Node):
                 points.append(self._active)
             points.extend(self._pending)
 
-        for index, waypoint in enumerate(points):
-            marker = Marker()
-            marker.header.frame_id = 'map'
-            marker.ns = 'waypoints'
-            marker.id = index
-            marker.type = Marker.SPHERE
-            marker.action = Marker.ADD
-            marker.pose.position.x = waypoint.x
-            marker.pose.position.y = waypoint.y
-            marker.pose.position.z = 0.12
-            marker.pose.orientation.w = 1.0
-            diameter = 0.30 if waypoint == self._active else 0.22
-            marker.scale.x = marker.scale.y = marker.scale.z = diameter
-            marker.color.a = 1.0
+        stops = [] if self._home is None else [('Home', self._home, (0.10, 0.75, 0.20))]
+        for number, waypoint in enumerate(points, 1):
             if waypoint is self._turnaround:
-                marker.color.r, marker.color.g, marker.color.b = (1.0, 0.55, 0.05)
+                stops.append(('Turnaround', waypoint, (1.0, 0.45, 0.0)))
             else:
-                marker.color.r, marker.color.g, marker.color.b = (0.10, 0.75, 1.0)
-            markers.markers.append(marker)
+                stops.append((str(number), waypoint, (0.0, 0.45, 1.0)))
+
+        for index, (label, waypoint, color) in enumerate(stops):
+            active = self._active is not None and (waypoint.x, waypoint.y) == (self._active.x, self._active.y)
+            disc = self._marker('waypoints', index, waypoint, color)
+            disc.type = Marker.CYLINDER
+            disc.pose.position.z = 0.10
+            disc.scale.x = disc.scale.y = 0.60 if active else 0.40
+            disc.scale.z = 0.05
+            text = self._marker('labels', index, waypoint, (0.85, 0.0, 0.0))
+            text.type = Marker.TEXT_VIEW_FACING
+            text.pose.position.y += 0.55  # Beside the disc, toward the top of the RViz view.
+            text.pose.position.z = 0.30
+            text.scale.z = 0.45
+            text.text = label
+            markers.markers.extend([disc, text])
 
         self._markers.publish(markers)
+
+    @staticmethod
+    def _marker(namespace, index, waypoint, color):
+        marker = Marker()
+        marker.header.frame_id = 'map'
+        marker.ns = namespace
+        marker.id = index
+        marker.action = Marker.ADD
+        marker.pose.position.x = waypoint.x
+        marker.pose.position.y = waypoint.y
+        marker.pose.orientation.w = 1.0
+        marker.color.r, marker.color.g, marker.color.b = color
+        marker.color.a = 1.0
+        return marker
 
 
 def main(args=None):
