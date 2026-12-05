@@ -84,7 +84,7 @@ class WaypointReturn(Node):
         if not self._tf_ready:
             self.get_logger().warning('Wait for fresh map → odom → base_link transforms before selecting a route.')
             return
-        if self._turnaround_queued or self._cancel_requested:
+        if self._turnaround is not None or self._cancel_requested:
             self.get_logger().warning('Wait for the current mission to finish before adding points.')
             return
         if msg.header.frame_id != 'map':

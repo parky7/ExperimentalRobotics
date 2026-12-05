@@ -107,7 +107,7 @@ The breakaway takes the sign of the rest of the expression. A wheel whose speed 
 | Reverse 0.20 m/s | -152 | -129 |
 | Turn in place at +0.30 rad/s | -139 | 125 |
 
-`right_breakaway` was measured driving forward. `left_breakaway` is scaled from it, and `turn_gain` is an estimate. Check them on the floor you will run on, with the team supervising, clear space around the robot, and the physical stop in hand. Start the launch with `start_motor:=true motor_log_level:=debug` and send no waypoints. Publish one command at a time to the motor topic, which bypasses the collision monitor, and watch the measured speed in another terminal.
+`right_breakaway` was measured driving forward. `left_breakaway` is scaled from it, and `turn_gain` is an estimate. Check them on the floor you will run on, with the team supervising, clear space around the robot, and the physical stop in hand. Start the launch with `start_motor:=true motor_log_level:=motor_interface:=debug` and send no waypoints. Publish one command at a time to the motor topic, which bypasses the collision monitor, and watch the measured speed in another terminal.
 
 ```bash
 # Stop with Ctrl+C. The motors stop 0.5 s after the last message.
@@ -166,7 +166,7 @@ ros2 bag record -o "/tmp/fridgebot-trace-$(date +%Y%m%d-%H%M%S)" \
 | Raw `linear.x` or `angular.z` alternates | Compare path heading, robot heading, TF age, and spin/backup action status. The live shim checks the path at the measured pose timestamp, engages above 0.785 rad, and disengages at 0.25 rad. With `rotate_to_heading_once` enabled, replans to the same endpoint keep pure pursuit in control after alignment. The controller stops and retries on a pose older than `FollowPath.max_alignment_pose_age` (0.50 s), including after handoff to pure pursuit. |
 | Raw command is nonzero and smoothed command is zero | Compare each axis with its smoother deadband. The repository uses `[0.05, 0.0, 0.02]`. |
 | The final command drops below the smoothed command | Inspect collision-monitor state changes, scan age, footprint, and nearby returns. |
-| Final Twist is steady but the wheels reverse or stall | In an approved interface session add `motor_log_level:=debug`. The interface logs every completed serial write. Compare the wheel signs with physical rotation and odometry. |
+| Final Twist is steady but the wheels reverse or stall | In an approved interface session add `motor_log_level:=motor_interface:=debug`. The interface logs every completed serial write. Compare the wheel signs with physical rotation and odometry. |
 
 Both controllers drive at 0.14 to 0.20 m/s and turn in place at 0.30 rad/s. The smoother caps the final command at ±0.25 m/s and ±0.30 rad/s. See [Calibrate the motors](#calibrate-the-motors) for the wheel counts to expect at each speed.
 

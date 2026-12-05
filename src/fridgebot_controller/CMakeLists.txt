@@ -10,6 +10,7 @@ find_package(tf2_geometry_msgs REQUIRED)
 find_package(tf2_ros REQUIRED)
 
 add_library(${PROJECT_NAME} SHARED
+  src/forward_pure_pursuit.cpp
   src/pose_timed_rotation_shim.cpp
   src/pose_timed_reverse_path.cpp)
 ament_target_dependencies(${PROJECT_NAME} nav2_rotation_shim_controller nav2_core nav2_util

@@ -2,6 +2,9 @@
   <class type="fridgebot_controller::PoseTimedRotationShim" base_class_type="nav2_core::Controller">
     <description>Align with the path using the measured base pose timestamp.</description>
   </class>
+  <class type="fridgebot_controller::ForwardPurePursuit" base_class_type="nav2_core::Controller">
+    <description>Regulated pure pursuit for use as the primary controller of the rotation shim.</description>
+  </class>
   <class type="fridgebot_controller::PoseTimedReversePath" base_class_type="nav2_core::Controller">
     <description>Track a path in reverse, turning the rear toward it at sharp corners.</description>
   </class>

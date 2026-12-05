@@ -5,6 +5,7 @@
 #include "nav2_rotation_shim_controller/nav2_rotation_shim_controller.hpp"
 #include "nav2_util/node_utils.hpp"
 #include "pluginlib/class_list_macros.hpp"
+#include "pluginlib/exceptions.hpp"
 
 namespace fridgebot_controller
 {
@@ -28,6 +29,10 @@ public:
       throw std::invalid_argument(param_name + " must be finite and positive");
     }
     RotationShimController::configure(parent, std::move(name), std::move(tf), std::move(costmap_ros));
+    // Upstream only logs this failure, then crashes when the controller is activated.
+    if (!primary_controller_) {
+      throw pluginlib::CreateClassException("The rotation shim could not load its primary controller");
+    }
   }
 
   geometry_msgs::msg::TwistStamped computeVelocityCommands(

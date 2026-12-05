@@ -124,7 +124,7 @@ controller_server:
       rotate_to_heading_angular_vel: 0.30
     FollowPath:
       plugin: "nav2_rotation_shim_controller::RotationShimController"
-      primary_controller: "nav2_regulated_pure_pursuit_controller::RegulatedPurePursuitController"
+      primary_controller: "fridgebot_controller::ForwardPurePursuit"  # The upstream class name fails to load here.
       # Turn in place only for sharp changes of direction. Drive an arc for the rest.
       angular_dist_threshold: 0.785
       angular_disengage_threshold: 0.25
