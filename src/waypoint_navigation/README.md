@@ -65,9 +65,9 @@ timeout 10s ros2 run tf2_ros tf2_echo map base_link
 
 ## Recover from lost ICP tracking
 
-When the robot pose goes stale, the controller stops and the waypoint coordinator cancels any active route and blocks new clicks. If TF recovers on its own, new waypoints become available after a second of fresh feedback.
+When the robot pose goes stale, the controller stops and the coordinator logs `Localization lost`. It keeps the route, stops the active goal, and rejects new clicks. ICP keeps matching scans against its local map from the last good pose, so tracking normally returns once the robot is still. After a second of fresh poses the coordinator logs `Resuming the route` and **the robot drives again without a new click**. Cancel the route first if anyone needs to approach the robot.
 
-If the map is still valid and the robot pose stays frozen, stop the robot and isolate drive power. In the supplied RViz layout, set Fixed Frame to **map** and use **2D Pose Estimate**. Confirm that the tool publishes to `/waypoint_return/recovery_pose`. Click the robot’s actual position and drag in the direction its chassis faces. The coordinator converts that pose into the odom frame, calls ICP’s reset service, and waits for TF newer than the reset request. Check that the scan and robot pose line up with the map before enabling drive or sending a new waypoint. Recovery requires a current `map → odom` transform and an available ICP reset service.
+If the robot pose stays frozen, tracking could not recover on its own. If the map is still valid, stop the robot and isolate drive power. In the supplied RViz layout, set Fixed Frame to **map** and use **2D Pose Estimate**. Confirm that the tool publishes to `/waypoint_return/recovery_pose`. Click the robot’s actual position and drag in the direction its chassis faces. The coordinator converts that pose into the odom frame, calls ICP’s reset service, and waits for TF newer than the reset request. Check that the scan and robot pose line up with the map before enabling drive or sending a new waypoint. This manual recovery clears the route. It requires a current `map → odom` transform and an available ICP reset service.
 
 ## Select the route in RViz
 
@@ -85,33 +85,35 @@ ros2 service call /waypoint_return/cancel std_srvs/srv/Trigger '{}'
 
 Goals must be in known free map cells. Nav2 plans each leg independently, so put waypoints at the corners or doorways you want to revisit. RTAB-Map loop closures can shift features relative to previously clicked map coordinates. If a stored waypoint is no longer free, the coordinator stops sending goals and clears the route.
 
-RViz clicks specify a position, including the turnaround point. The controller stops within 0.25 m of the end of the plan, and the route advances if the robot is then within 0.40 m of the requested point. Outbound legs drive forward and turn in place first when the path is more than 45° off the heading. They finish without a final heading adjustment.
+RViz clicks specify a position, including the turnaround point. The controller stops within 0.25 m of the end of the plan, and the route advances if the robot is then within 0.40 m of the requested point. Each outbound leg drives forward, or in reverse if the point is behind the robot, so it never starts with a turn of much more than 90°. The robot turns in place first when the path is more than 45° off, and finishes without a final heading adjustment.
 
-After the turnaround point the robot backs up along the route. The coordinator logs `Reverse return goal` for each leg. The robot reverses at up to 0.20 m/s, and where the path leaves the rear by more than 45° it turns in place until its rear faces the next stretch. It finishes within the 0.25 m position tolerance without adjusting the home heading. Reverse legs use the costmap and collision monitor, and stop if the path calls for forward motion or the pose goes stale. Verify rear obstacle coverage first, because the Velodyne converter drops returns closer than 0.9 m. Start with a straight outbound leg and a turnaround point so the route home lies directly behind the robot.
+After the turnaround point the robot retraces the route with each leg driven in the opposite direction. A leg driven forward on the way out is driven in reverse on the way back. The coordinator logs the direction of every leg, for example `Return goal at (0.00, 0.00), driving in reverse`. At a corner of more than 45° the robot turns in place by the corner angle. It finishes within the 0.25 m position tolerance without adjusting the home heading. Reverse legs use the costmap and collision monitor, and stop if the path calls for forward motion or the pose goes stale. Verify rear obstacle coverage first, because the Velodyne converter drops returns closer than 0.9 m. Start with a straight outbound leg and a turnaround point so the route home lies directly behind the robot.
 
-To turn around and drive home forward instead, add `reverse_return:=false` to the launch. That return also checks the recorded home heading.
+To drive every leg forward and turn around instead, add `reverse_return:=false` to the launch. That return also checks the recorded home heading.
 
 ## Calibrate the motors
 
-The motors run open loop, so a wheel does not move until its command passes the breakaway count. `arduino_interface` adds that count to the counts for the requested speed:
+A wheel does not move until its command passes the breakaway count, and how many counts a turn needs depends on the floor. `arduino_interface` starts from these counts and then adjusts the turn until the RealSense gyro reads the requested yaw rate:
 
-- `left = ±left_breakaway + 288 v − turn_gain × left_turn_scale × ω`
-- `right = ±right_breakaway + 244.8 v + turn_gain × right_turn_scale × ω`
+- **Driving:** `left = left_breakaway + 288 |v| − turn` and `right = right_breakaway + 244.8 |v| + turn`, with the signs flipped in reverse. Neither side drops below its breakaway count. The outer side gets the rest of the turn.
+- **Turning in place:** each side gets its breakaway count plus the turn, in opposite directions.
+- **`turn`** is `turn_gain × ω` plus a gyro correction of up to 120 counts. Without recent `/imu/data`, or with `yaw_feedback: false`, the correction is zero.
 
-The breakaway takes the sign of the rest of the expression. A wheel whose speed part is below 5 counts gets 0, and both wheels scale down together above 300. With the values in `nav2_params.yaml`:
+Both sides scale down together above 300, but a driving side stays at its breakaway count or above. Before the gyro correction, the values in `nav2_params.yaml` give:
 
 | Command | Left | Right |
 |---|---|---|
 | Forward 0.20 m/s | 152 | 129 |
 | Forward 0.14 m/s, the slowest planned speed | 134 | 114 |
 | Reverse 0.20 m/s | -152 | -129 |
-| Turn in place at +0.30 rad/s | -139 | 125 |
+| Forward 0.20 m/s, turning right at 0.30 rad/s | 197 | 84 |
+| Turn in place at +0.35 rad/s | -147 | 133 |
 
 `right_breakaway` was measured driving forward. `left_breakaway` is scaled from it, and `turn_gain` is an estimate. Check them on the floor you will run on, with the team supervising, clear space around the robot, and the physical stop in hand. Start the launch with `start_motor:=true motor_log_level:=motor_interface:=debug` and send no waypoints. Publish one command at a time to the motor topic, which bypasses the collision monitor, and watch the measured speed in another terminal.
 
 ```bash
 # Stop with Ctrl+C. The motors stop 0.5 s after the last message.
-ros2 topic pub -r 10 /waypoint_navigation/cmd_vel geometry_msgs/msg/Twist '{angular: {z: 0.30}}'
+ros2 topic pub -r 10 /waypoint_navigation/cmd_vel geometry_msgs/msg/Twist '{angular: {z: 0.35}}'
 ros2 topic pub -r 10 /waypoint_navigation/cmd_vel geometry_msgs/msg/Twist '{linear: {x: 0.14}}'
 ros2 topic pub -r 10 /waypoint_navigation/cmd_vel geometry_msgs/msg/Twist '{linear: {x: -0.14}}'
 
@@ -119,8 +121,8 @@ ros2 topic echo /icp_odom --field twist.twist
 ```
 
 1. Drive at ±0.14 m/s. If a wheel does not turn, raise its breakaway by 10. If the robot lurches or runs well above 0.14 m/s, lower both.
-2. Turn at ±0.30 rad/s. If the robot turns faster than about 0.35 rad/s, lower `turn_gain` by 25. If it stalls, raise `turn_gain` by 25.
-3. If one turn direction is weaker, adjust `left_turn_scale` or `right_turn_scale`.
+2. Turn at ±0.35 rad/s. All four wheels should turn, and the log line `Requested v=… w=… gyro w=… trim=…` should show the gyro settling near the request within about two seconds. If the trim stays at 120 and the robot does not turn, raise `turn_gain` by 50. If it jumps at the start, lower `turn_gain` by 25.
+3. If the log says `The gyro reports the opposite turn`, set `yaw_feedback: false` and check `/imu/data`. At rest its acceleration should point up.
 
 Edit the `motor_interface` section of `nav2_params.yaml` and restart the launch after each change. These values are read at startup. Raise speed limits only after these commands match the measured motion.
 
@@ -150,7 +152,7 @@ Expect active lifecycle nodes, the `no_recovery.xml` NavigateToPose tree, and on
 
 For a short shim trace, add `nav2_log_level:=controller_server:=debug` to the motor-off launch. This enables the controller's messages about rotating, failed heading lookups, and handoff. Use normal logging for performance comparisons. Start this recorder before an approved motor-off goal. In RViz select one known-free point ahead, then test a separate point requiring a turn. End the recorder with Ctrl+C in its own terminal. A stationary chassis eventually triggers the progress checker, so inspect the first commands and replans.
 
-During alignment from rest in clear space, check `/cmd_vel_nav` for zero linear speed and angular speed in the requested direction. The controller requests ±0.30 rad/s at once. The smoother ramps to it at 0.6 rad/s², so `/cmd_vel_smoothed` starts near ±0.03 rad/s, above its 0.02 rad/s angular deadband. Compare all three velocity stages before attributing a stopped wheel to the controller.
+During alignment from rest in clear space, check `/cmd_vel_nav` for zero linear speed and angular speed in the requested direction. The controller requests ±0.35 rad/s at once. The smoother ramps to it at 0.6 rad/s², so `/cmd_vel_smoothed` starts near ±0.03 rad/s, above its 0.02 rad/s angular deadband. Compare all three velocity stages before attributing a stopped wheel to the controller.
 
 ```bash
 ros2 bag record -o "/tmp/fridgebot-trace-$(date +%Y%m%d-%H%M%S)" \
@@ -168,7 +170,7 @@ ros2 bag record -o "/tmp/fridgebot-trace-$(date +%Y%m%d-%H%M%S)" \
 | The final command drops below the smoothed command | Inspect collision-monitor state changes, scan age, footprint, and nearby returns. |
 | Final Twist is steady but the wheels reverse or stall | In an approved interface session add `motor_log_level:=motor_interface:=debug`. The interface logs every completed serial write. Compare the wheel signs with physical rotation and odometry. |
 
-Both controllers drive at 0.14 to 0.20 m/s and turn in place at 0.30 rad/s. The smoother caps the final command at ±0.25 m/s and ±0.30 rad/s. See [Calibrate the motors](#calibrate-the-motors) for the wheel counts to expect at each speed.
+Both controllers drive at 0.14 to 0.20 m/s and turn in place at 0.35 rad/s. The smoother caps the final command at ±0.25 m/s and ±0.35 rad/s. See [Calibrate the motors](#calibrate-the-motors) for the wheel counts to expect at each speed.
 
 ## Compare timing with drive power off
 

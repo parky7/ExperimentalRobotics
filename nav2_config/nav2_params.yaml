@@ -121,7 +121,7 @@ controller_server:
       allow_reversing: true
       use_rotate_to_heading: false  # The plugin turns the rear toward the path with the next two values.
       rotate_to_heading_min_angle: 0.785
-      rotate_to_heading_angular_vel: 0.30
+      rotate_to_heading_angular_vel: 0.35
     FollowPath:
       plugin: "nav2_rotation_shim_controller::RotationShimController"
       primary_controller: "fridgebot_controller::ForwardPurePursuit"  # The upstream class name fails to load here.
@@ -131,7 +131,7 @@ controller_server:
       max_alignment_pose_age: 0.50  # Seconds, for both alignment and path tracking on the live ICP stack.
       forward_sampling_distance: 0.3
       simulate_ahead_time: 1.0
-      rotate_to_heading_angular_vel: 0.30
+      rotate_to_heading_angular_vel: 0.35
       # Request the full turn rate in one 0.1 s step. The velocity smoother limits the acceleration.
       # A lower value here ramps from measured odometry, which stays at zero until the wheels break away.
       max_angular_accel: 3.0
@@ -293,7 +293,7 @@ behavior_server:
     robot_base_frame: base_link
     transform_tolerance: 0.1
     simulate_ahead_time: 2.0
-    max_rotational_vel: 0.30  # Match the velocity smoother.
+    max_rotational_vel: 0.35  # Match the velocity smoother.
     min_rotational_vel: 0.20
     rotational_acc_lim: 0.6
 
@@ -337,8 +337,8 @@ velocity_smoother:
     stamp_smoothed_velocity_with_smoothing_time: False
     scale_velocities: False
     feedback: "OPEN_LOOP"
-    max_velocity: [0.25, 0.0, 0.30]
-    min_velocity: [-0.25, 0.0, -0.30]
+    max_velocity: [0.25, 0.0, 0.35]
+    min_velocity: [-0.25, 0.0, -0.35]
     max_accel: [0.4, 0.0, 0.6]
     max_decel: [-1.0, 0.0, -1.0]
     odom_topic: "odom"
@@ -379,11 +379,12 @@ collision_monitor:
 
 motor_interface:
   ros__parameters:
+    yaw_feedback: true  # Adjust the turn until the RealSense gyro reads the requested yaw rate.
     # Wheel counts = breakaway + counts for the requested speed. See "Calibrate the motors" in
     # src/waypoint_navigation/README.md. Keep the decimal points, these must load as doubles.
     left_breakaway: 94.0   # The 80 counts below, times the left/right ratio for straight driving.
     right_breakaway: 80.0  # Measured for forward motion.
-    turn_gain: 150.0       # Counts per rad/s on each side. Starting value, not yet measured.
+    turn_gain: 150.0       # Counts per rad/s on each side, before yaw feedback.
     # Scale each side's angular contribution.
     left_turn_scale: 1.0
     right_turn_scale: 1.0

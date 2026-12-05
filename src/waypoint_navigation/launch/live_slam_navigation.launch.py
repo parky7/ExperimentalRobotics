@@ -133,12 +133,17 @@ def generate_launch_description():
                         '--Reg/Strategy 1 --Icp/VoxelSize ',
                         LaunchConfiguration('icp_voxel_size'),
                         # A turn of 0.1 rad moves a wall 5 m away by 0.5 m between scans.
-                        ' --Icp/MaxCorrespondenceDistance 0.8 --Icp/Iterations 15 '
+                        ' --Icp/MaxCorrespondenceDistance 0.8 --Icp/Iterations 10 '
+                        '--Icp/Epsilon 0.001 --Icp/OutlierRatio 0.7 '
+                        # Search from the last good pose, turned by the IMU. The default extrapolates the last
+                        # velocity for as long as tracking is lost, so the search runs away from the robot.
+                        '--Odom/GuessMotion false --Icp/MaxTranslation 1.0 '
                         '--Icp/PointToPlane true --Icp/PointToPlaneK 20 '
                         '--Icp/CorrespondenceRatio 0.1 --OdomF2M/ScanMaxSize 10000 '
                         '--OdomF2M/ScanSubtractRadius ',
                         LaunchConfiguration('icp_voxel_size'),
-                        ' --Odom/ScanKeyFrameThr 0.6',
+                        # Each keyframe costs about 0.1 s. At 0.6 every scan became one while driving.
+                        ' --Odom/ScanKeyFrameThr 0.4',
                         IfElseSubstitution(
                             EqualsSubstitution(timing_trial, 'icp'),
                             if_value=' --Icp/DownsamplingStep 2',
@@ -210,7 +215,7 @@ def generate_launch_description():
         ),
         DeclareLaunchArgument(
             'reverse_return', default_value='true',
-            description='Back up along the route after the turnaround point. Set false to turn and drive home.',
+            description='Back up to points behind the robot and retrace the route without turning around.',
         ),
         DeclareLaunchArgument(
             'motor_log_level', default_value='info',

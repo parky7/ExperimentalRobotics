@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from math import atan2, cos, floor, hypot, isfinite, sin
 
 from action_msgs.msg import GoalStatus
@@ -26,6 +26,8 @@ class Waypoint:
     x: float
     y: float
     yaw: float | None = None
+    # Driving direction for this leg. None picks the one that needs less turning.
+    reverse: bool | None = field(default=None, compare=False)
 
 
 def yaw_from_quaternion(q):
@@ -45,12 +47,15 @@ class WaypointReturn(Node):
         self._nav = ActionClient(self, NavigateToPose, 'navigate_to_pose')
         self._pending: deque[Waypoint] = deque()
         self._visited: list[Waypoint] = []
+        self._reversed_legs: list[bool] = []  # Driving direction of each finished outbound leg.
         self._home = None
         self._active = None
+        self._active_reverse = False
         self._goal_handle = None
         self._turnaround = None
         self._returning = False
         self._cancel_requested = False
+        self._holding = False  # Stopping the active goal, to resume it when localization returns.
         self._tf_ready = False
         self._healthy_since = None
         self._reset_future = None
@@ -142,11 +147,11 @@ class WaypointReturn(Node):
                 raise ValueError('Waiting for odometry published after the ICP reset.')
         except (TransformException, ValueError) as error:
             if self._tf_ready:
-                self.get_logger().error(f'Localization lost. {error} Canceling the route and blocking new waypoints.')
+                self.get_logger().error(f'Localization lost. {error} Stopping until it recovers.')
             self._tf_ready = False
             self._healthy_since = None
             if self._active is not None:
-                self._cancel_mission(None, Trigger.Response())
+                self._hold_route()
             return
 
         now = self.get_clock().now()
@@ -158,7 +163,19 @@ class WaypointReturn(Node):
         ):
             self._tf_ready = True
             self._resume_after = None
-            self.get_logger().info('Localization is ready. Select a new waypoint in RViz.')
+            if self._pending:
+                self.get_logger().warning('Localization is ready. Resuming the route.')
+                self._send_next_goal()
+                self._publish_markers()
+            else:
+                self.get_logger().info('Localization is ready. Select a new waypoint in RViz.')
+
+    def _hold_route(self):
+        if self._holding or self._cancel_requested:
+            return
+        self._holding = True
+        if self._goal_handle is not None:
+            self._goal_handle.cancel_goal_async().add_done_callback(self._on_cancel_response)
 
     def _recover_icp(self, msg):
         # This topic is only for an operator-supplied pose after securing the robot.
@@ -206,8 +223,8 @@ class WaypointReturn(Node):
             self.get_logger().error(f'ICP reset failed. {error}')
 
     def _send_next_goal(self):
-        if self._active is not None or not self._pending:
-            return
+        if self._active is not None or not self._pending or not self._tf_ready:
+            return  # _watch_tf sends the goal when localization is ready.
 
         waypoint = self._pending.popleft()
         if not self._nav.server_is_ready():
@@ -226,8 +243,12 @@ class WaypointReturn(Node):
             self.get_logger().info(f'Home recorded at ({robot.x:.2f}, {robot.y:.2f}).')
 
         dx, dy = waypoint.x - robot.x, waypoint.y - robot.y
-        reverse_tree = self.get_parameter('reverse_return_tree').value if self._returning else ''
-        if reverse_tree:
+        reverse_tree = self.get_parameter('reverse_return_tree').value
+        reverse = waypoint.reverse
+        if reverse is None:
+            # Reverse to points behind the robot. Prefer forward for points directly to the side.
+            reverse = bool(reverse_tree) and cos(atan2(dy, dx) - robot.yaw) < -0.1
+        if reverse:
             yaw = robot.yaw
         elif waypoint.yaw is None:
             yaw = atan2(dy, dx) if hypot(dx, dy) > 0.01 else robot.yaw
@@ -242,14 +263,16 @@ class WaypointReturn(Node):
         pose.pose.orientation.w = cos(yaw / 2.0)
         goal = NavigateToPose.Goal()
         goal.pose = pose
-        if reverse_tree:
+        if reverse:
             goal.behavior_tree = reverse_tree
         elif waypoint.yaw is None:
             goal.behavior_tree = self.get_parameter('waypoint_position_tree').value
 
         self._active = waypoint
-        leg = 'Reverse return' if reverse_tree else 'Return' if self._returning else 'Outbound'
-        self.get_logger().info(f'{leg} goal at ({waypoint.x:.2f}, {waypoint.y:.2f}).')
+        self._active_reverse = reverse
+        leg = 'Return' if self._returning else 'Outbound'
+        direction = 'in reverse' if reverse else 'forward'
+        self.get_logger().info(f'{leg} goal at ({waypoint.x:.2f}, {waypoint.y:.2f}), driving {direction}.')
         self._nav.send_goal_async(goal).add_done_callback(self._on_goal_response)
 
     def _on_goal_response(self, future):
@@ -264,7 +287,7 @@ class WaypointReturn(Node):
 
         self._goal_handle = handle
         handle.get_result_async().add_done_callback(self._on_goal_result)
-        if self._cancel_requested:
+        if self._cancel_requested or self._holding:
             handle.cancel_goal_async().add_done_callback(self._on_cancel_response)
 
     def _on_goal_result(self, future):
@@ -277,10 +300,18 @@ class WaypointReturn(Node):
         except Exception as error:
             self._abort(f'Nav2 result request failed. {error}')
             return
+        holding, self._holding = self._holding, False
         if (
             result.status != GoalStatus.STATUS_SUCCEEDED
             or result.result.error_code != NavigateToPose.Result.NONE
         ):
+            if holding or not self._tf_ready:
+                self._pending.appendleft(self._active)
+                self._active = None
+                self._goal_handle = None
+                self._send_next_goal()
+                self._publish_markers()
+                return
             self._abort(
                 f'Waypoint failed (status {result.status}, error {result.result.error_code}). '
                 f'{result.result.error_msg}'
@@ -295,16 +326,28 @@ class WaypointReturn(Node):
                 self._reset()
                 self.get_logger().info('Reached home.')
                 return
-        elif waypoint is self._turnaround:
-            self._returning = True
-            self._pending.extend(reversed(self._visited))
-            self._pending.append(self._home)
-            self.get_logger().info('Reached the turnaround point. Returning home.')
         else:
-            self._visited.append(waypoint)
+            self._reversed_legs.append(self._active_reverse)
+            if waypoint is self._turnaround:
+                self._returning = True
+                self._queue_return()
+                self.get_logger().info('Reached the turnaround point. Returning home.')
+            else:
+                self._visited.append(waypoint)
 
         self._send_next_goal()
         self._publish_markers()
+
+    def _queue_return(self):
+        stops = reversed([self._home, *self._visited])
+        if not self.get_parameter('reverse_return_tree').value:
+            self._pending.extend(stops)
+            return
+        # Undo each leg in the opposite driving direction, so the chassis never has to turn around.
+        self._pending.extend(
+            Waypoint(stop.x, stop.y, reverse=not reverse)
+            for stop, reverse in zip(stops, reversed(self._reversed_legs))
+        )
 
     def _cancel_mission(self, _request, response):
         if not self._cancel_requested:
@@ -324,7 +367,7 @@ class WaypointReturn(Node):
         return response
 
     def _on_cancel_response(self, future):
-        if not self._cancel_requested:
+        if not (self._cancel_requested or self._holding):
             return
         try:
             if not future.result().goals_canceling:
@@ -339,12 +382,14 @@ class WaypointReturn(Node):
     def _reset(self):
         self._pending.clear()
         self._visited.clear()
+        self._reversed_legs.clear()
         self._home = None
         self._active = None
         self._goal_handle = None
         self._turnaround = None
         self._returning = False
         self._cancel_requested = False
+        self._holding = False
         self._publish_markers()
 
     def _publish_markers(self):
@@ -374,7 +419,7 @@ class WaypointReturn(Node):
             marker.pose.position.y = waypoint.y
             marker.pose.position.z = 0.12
             marker.pose.orientation.w = 1.0
-            diameter = 0.30 if waypoint is self._active else 0.22
+            diameter = 0.30 if waypoint == self._active else 0.22
             marker.scale.x = marker.scale.y = marker.scale.z = diameter
             marker.color.a = 1.0
             if waypoint is self._turnaround:

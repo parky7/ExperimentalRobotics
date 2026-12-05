@@ -10,11 +10,12 @@ find_package(rcl_interfaces REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(std_msgs REQUIRED)
 find_package(geometry_msgs REQUIRED)
+find_package(sensor_msgs REQUIRED)
 
 add_executable(arduino_interface src/arduino_interface.cpp)
 add_executable(motion_command src/motion_command.cpp)
 
-ament_target_dependencies(arduino_interface rclcpp rcl_interfaces std_msgs geometry_msgs)
+ament_target_dependencies(arduino_interface rclcpp rcl_interfaces std_msgs geometry_msgs sensor_msgs)
 ament_target_dependencies(motion_command rclcpp std_msgs geometry_msgs)
 
 install(TARGETS arduino_interface motion_command DESTINATION lib/${PROJECT_NAME})
