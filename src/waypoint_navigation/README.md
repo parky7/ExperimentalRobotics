@@ -85,9 +85,44 @@ ros2 service call /waypoint_return/cancel std_srvs/srv/Trigger '{}'
 
 Goals must be in known free map cells. Nav2 plans each leg independently, so put waypoints at the corners or doorways you want to revisit. RTAB-Map loop closures can shift features relative to previously clicked map coordinates. If a stored waypoint is no longer free, the coordinator stops sending goals and clears the route.
 
-RViz clicks specify a position, including the turnaround point. The route advances after the robot reaches within 0.25 m of the requested point. Forward legs use forward motion and can turn to align with the path. They finish without a final heading adjustment. The normal forward return to the recorded home pose also checks the home heading.
+RViz clicks specify a position, including the turnaround point. The controller stops within 0.25 m of the end of the plan, and the route advances if the robot is then within 0.40 m of the requested point. Outbound legs drive forward and turn in place first when the path is more than 45° off the heading. They finish without a final heading adjustment.
 
-For an approved test on a route with verified rear obstacle coverage, add `reverse_return:=true` to the launch. The outbound legs and turnaround point use the usual controller. Once the robot reaches the turnaround point, the coordinator logs `Reverse return goal`. Return legs command up to 0.20 m/s in reverse and finish within the 0.25 m position tolerance. They use the costmap and collision monitor for backing up, and stop if the path calls for forward motion or the pose goes stale. Start with a straight outbound leg and a turnaround point so the route home lies directly behind the robot.
+After the turnaround point the robot backs up along the route. The coordinator logs `Reverse return goal` for each leg. The robot reverses at up to 0.20 m/s, and where the path leaves the rear by more than 45° it turns in place until its rear faces the next stretch. It finishes within the 0.25 m position tolerance without adjusting the home heading. Reverse legs use the costmap and collision monitor, and stop if the path calls for forward motion or the pose goes stale. Verify rear obstacle coverage first, because the Velodyne converter drops returns closer than 0.9 m. Start with a straight outbound leg and a turnaround point so the route home lies directly behind the robot.
+
+To turn around and drive home forward instead, add `reverse_return:=false` to the launch. That return also checks the recorded home heading.
+
+## Calibrate the motors
+
+The motors run open loop, so a wheel does not move until its command passes the breakaway count. `arduino_interface` adds that count to the counts for the requested speed:
+
+- `left = ±left_breakaway + 288 v − turn_gain × left_turn_scale × ω`
+- `right = ±right_breakaway + 244.8 v + turn_gain × right_turn_scale × ω`
+
+The breakaway takes the sign of the rest of the expression. A wheel whose speed part is below 5 counts gets 0, and both wheels scale down together above 300. With the values in `nav2_params.yaml`:
+
+| Command | Left | Right |
+|---|---|---|
+| Forward 0.20 m/s | 152 | 129 |
+| Forward 0.14 m/s, the slowest planned speed | 134 | 114 |
+| Reverse 0.20 m/s | -152 | -129 |
+| Turn in place at +0.30 rad/s | -139 | 125 |
+
+`right_breakaway` was measured driving forward. `left_breakaway` is scaled from it, and `turn_gain` is an estimate. Check them on the floor you will run on, with the team supervising, clear space around the robot, and the physical stop in hand. Start the launch with `start_motor:=true motor_log_level:=debug` and send no waypoints. Publish one command at a time to the motor topic, which bypasses the collision monitor, and watch the measured speed in another terminal.
+
+```bash
+# Stop with Ctrl+C. The motors stop 0.5 s after the last message.
+ros2 topic pub -r 10 /waypoint_navigation/cmd_vel geometry_msgs/msg/Twist '{angular: {z: 0.30}}'
+ros2 topic pub -r 10 /waypoint_navigation/cmd_vel geometry_msgs/msg/Twist '{linear: {x: 0.14}}'
+ros2 topic pub -r 10 /waypoint_navigation/cmd_vel geometry_msgs/msg/Twist '{linear: {x: -0.14}}'
+
+ros2 topic echo /icp_odom --field twist.twist
+```
+
+1. Drive at ±0.14 m/s. If a wheel does not turn, raise its breakaway by 10. If the robot lurches or runs well above 0.14 m/s, lower both.
+2. Turn at ±0.30 rad/s. If the robot turns faster than about 0.35 rad/s, lower `turn_gain` by 25. If it stalls, raise `turn_gain` by 25.
+3. If one turn direction is weaker, adjust `left_turn_scale` or `right_turn_scale`.
+
+Edit the `motor_interface` section of `nav2_params.yaml` and restart the launch after each change. These values are read at startup. Raise speed limits only after these commands match the measured motion.
 
 ## Trace a reversal
 
@@ -103,8 +138,9 @@ for t in /cmd_vel_nav /cmd_vel_smoothed /waypoint_navigation/cmd_vel /cmd_vel; d
 done
 ros2 param get /bt_navigator default_nav_to_pose_bt_xml
 ros2 param get /controller_server FollowPath.plugin
-ros2 param get /controller_server FollowPath.vx_min
-ros2 param get /controller_server FollowPath.wz_max
+ros2 param get /controller_server FollowPath.primary_controller
+ros2 param get /controller_server FollowPath.desired_linear_vel
+ros2 param get /controller_server ReversePath.plugin
 ros2 param get /velocity_smoother max_velocity
 ros2 param get /velocity_smoother deadband_velocity
 ros2 param get /collision_monitor cmd_vel_out_topic
@@ -114,7 +150,7 @@ Expect active lifecycle nodes, the `no_recovery.xml` NavigateToPose tree, and on
 
 For a short shim trace, add `nav2_log_level:=controller_server:=debug` to the motor-off launch. This enables the controller's messages about rotating, failed heading lookups, and handoff. Use normal logging for performance comparisons. Start this recorder before an approved motor-off goal. In RViz select one known-free point ahead, then test a separate point requiring a turn. End the recorder with Ctrl+C in its own terminal. A stationary chassis eventually triggers the progress checker, so inspect the first commands and replans.
 
-During alignment from rest in clear space, check `/cmd_vel_nav` for zero linear speed and angular speed increasing in the requested direction. At 20 Hz with a 1.2 rad/s² angular acceleration limit, the first turn command is about ±0.06 rad/s, above the smoother's 0.05 rad/s angular deadband. Compare all three velocity stages before attributing a stopped wheel to the controller.
+During alignment from rest in clear space, check `/cmd_vel_nav` for zero linear speed and angular speed in the requested direction. The controller requests ±0.30 rad/s at once. The smoother ramps to it at 0.6 rad/s², so `/cmd_vel_smoothed` starts near ±0.03 rad/s, above its 0.02 rad/s angular deadband. Compare all three velocity stages before attributing a stopped wheel to the controller.
 
 ```bash
 ros2 bag record -o "/tmp/fridgebot-trace-$(date +%Y%m%d-%H%M%S)" \
@@ -127,18 +163,18 @@ ros2 bag record -o "/tmp/fridgebot-trace-$(date +%Y%m%d-%H%M%S)" \
 
 | First change in the trace | Follow-up |
 |---|---|
-| Raw `linear.x` or `angular.z` alternates | Compare path heading, robot heading, TF age, and spin/backup action status. The live shim checks the path at the measured pose timestamp, engages above 0.35 rad, and disengages at 0.15 rad. With `rotate_to_heading_once` enabled, replans to the same endpoint keep MPPI in control after alignment. The controller stops and retries on a pose older than `FollowPath.max_alignment_pose_age` (0.50 s), including after handoff to MPPI. |
-| Raw command is nonzero and smoothed command is zero | Compare each axis with its smoother deadband. The repository uses `[0.05, 0.0, 0.05]`. |
+| Raw `linear.x` or `angular.z` alternates | Compare path heading, robot heading, TF age, and spin/backup action status. The live shim checks the path at the measured pose timestamp, engages above 0.785 rad, and disengages at 0.25 rad. With `rotate_to_heading_once` enabled, replans to the same endpoint keep pure pursuit in control after alignment. The controller stops and retries on a pose older than `FollowPath.max_alignment_pose_age` (0.50 s), including after handoff to pure pursuit. |
+| Raw command is nonzero and smoothed command is zero | Compare each axis with its smoother deadband. The repository uses `[0.05, 0.0, 0.02]`. |
 | The final command drops below the smoothed command | Inspect collision-monitor state changes, scan age, footprint, and nearby returns. |
 | Final Twist is steady but the wheels reverse or stall | In an approved interface session add `motor_log_level:=debug`. The interface logs every completed serial write. Compare the wheel signs with physical rotation and odometry. |
 
-The configured MPPI longitudinal range is 0 to 3.5 m/s. The shim, MPPI, and the smoother cap the turn at 0.65 rad/s in either direction. The host converts final Twist to serial demand using `L = 288(v − 1.05ω)` and `R = 244.8(v + 1.05ω)`, with a 300-count cap. It scales saturated same-direction curves jointly, zeros magnitudes below 5, and raises magnitudes from 5 to below 80 to 80. For a final pure turn of +0.65 rad/s, expect `left=-196 right=167`. A straight +0.05 m/s gives `80,80`. A straight −0.05 gives `-80,-80`. Measure actual wheel response under load before changing compensation, gains, or limits.
+Both controllers drive at 0.14 to 0.20 m/s and turn in place at 0.30 rad/s. The smoother caps the final command at ±0.25 m/s and ±0.30 rad/s. See [Calibrate the motors](#calibrate-the-motors) for the wheel counts to expect at each speed.
 
 ## Compare timing with drive power off
 
 Start with the default `timing_trial:=baseline`. Sample on the robot at idle and during an approved motor-off goal over comparable intervals. Measure one sensor topic at a time to limit the load imposed by the measurement.
 
-ICP odometry uses a 0.15 m voxel filter. To compare it against the previous 0.10 m filter, use `icp_voxel_size:=0.10` with the same course and launch settings. The scan used by the costmaps and collision monitor still comes directly from the Velodyne cloud. Costmaps wait up to 0.50 s for TF at the scan timestamp. The controller still stops when the robot pose exceeds its 0.50 s age limit.
+ICP odometry uses a 0.20 m voxel filter. To compare it against the previous 0.15 m filter, use `icp_voxel_size:=0.15` with the same course and launch settings. The scan used by the costmaps and collision monitor still comes directly from the Velodyne cloud. Costmaps wait up to 0.50 s for TF at the scan timestamp. The controller still stops when the robot pose exceeds its 0.50 s age limit.
 
 ```bash
 for t in /velodyne_points /scan /camera/camera/imu /imu/data /icp_odom; do
@@ -158,13 +194,12 @@ For an agreed relaunch, append one trial option to the motor-off launch command 
 | Option | When to try it | Verify the effective value |
 |---|---|---|
 | `timing_trial:=icp` | Incoming clouds are timely and ICP processing accounts for the lag. ICP takes every second point before voxel filtering. Mapping and collision monitoring still receive their usual input. | `ros2 param get /rtabmap/icp_odometry scan_downsampling_step` should return `2` (repository baseline `1`). |
-| `timing_trial:=mppi` | Profiling points to the controller. This trial uses 1000 trajectories. | `ros2 param get /controller_server FollowPath.batch_size` should return `1000` (repository baseline `2000`). |
 
 Return to baseline between trials. During a supervised powered comparison, verify measured forward distance and turn direction. A smoother result has fewer `base pose age` warnings, fewer wheel writes of `0,0` mid-leg, and fresh costmap scans. If input stamps are already late, investigate the sensor and clock first.
 
 ## Supervised hardware acceptance
 
 1. **Board and stopping.** Identify the flashed Uno sketch and verify the physical stop. The repository contains a [watchdog-equipped Uno sketch](../motor_interface/firmware/robotSpeedCode/robotSpeedCode.ino) based on the robot computer's `~/Arduino/robotSpeedCode` copy. It accepts newline-terminated `left,right` at 115200 baud, drives M1 from left and M2 from negated right, and zeros both outputs after 500 ms without a complete valid frame. Building the ROS overlay does not install firmware. Verify board, shield, and polarity with the team before authorizing an upload. On a secured stand with the physical stop available, verify startup zero, commanded zero, loss of host input, and serial silence while the board stays powered. The host checks a 500 ms timeout every 150 ms; test the board timeout independently of host-generated zeros.
-2. **Direction and calibration.** With drive isolated and explicit approval, roll forward a measured distance and pivot left. Odometry should advance along the starting body frame's +X and report increasing yaw. In an approved powered test, verify individual wheel direction on the stand, then measure each wheel's breakaway and sustained response under load, straight speed, turn rate, acceleration, and stopping distance. Use those measurements to set motor compensation and matching MPPI/smoother limits. Confirm a reduced collision-monitor command reduces ground speed.
+2. **Direction and calibration.** With drive isolated and explicit approval, roll forward a measured distance and pivot left. Odometry should advance along the starting body frame's +X and report increasing yaw. In an approved powered test, verify individual wheel direction on the stand, then measure each wheel's breakaway and sustained response under load, straight speed, turn rate, acceleration, and stopping distance. Use those measurements to set motor compensation and matching controller and smoother limits. Confirm a reduced collision-monitor command reduces ground speed.
 3. **Obstacle coverage.** Measure the chassis outline against the local and global costmaps' 0.22 m radius. The upstream VLP-16 converter rejects ranges below 0.9 m; the LaserScan converter's 0.2 m minimum cannot restore those returns. With drive isolated, place targets at several heights and distances around the chassis and inspect both costmaps. Resolve gaps within the measured stopping envelope before floor navigation.
-4. **Route.** With the team supervising and motion explicitly approved, test straight, left, and right goals and check cancellation and stopping. Mark the starting position and heading, then run `A → B → turnaround → B → A → home`. Check for stable progress, correct leg order, and physical return within the configured 0.25 m and 0.25 rad home tolerances. A failed or canceled leg should clear the remaining route.
+4. **Route.** With the team supervising and motion explicitly approved, test straight, left, and right goals and check cancellation and stopping. Mark the starting position and heading, then run `A → B → turnaround → B → A → home`. Check for stable progress, correct leg order, and physical return within 0.40 m of home. A failed or canceled leg should clear the remaining route.

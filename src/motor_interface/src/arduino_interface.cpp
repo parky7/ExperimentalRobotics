@@ -1,6 +1,5 @@
 #include "rclcpp/rclcpp.hpp"
 #include "rcl_interfaces/msg/parameter_descriptor.hpp"
-#include <algorithm>
 #include <cerrno>
 #include <cmath>
 #include <fcntl.h>
@@ -11,21 +10,18 @@
 #include <string>
 #include <system_error>
 #include "geometry_msgs/msg/twist.hpp"
+#include "wheel_mixer.hpp"
 
 class MotorInterface : public rclcpp::Node
 {
 public:
     MotorInterface() : Node("motor_interface")
     {
-        rcl_interfaces::msg::ParameterDescriptor turn_scale_descriptor;
-        turn_scale_descriptor.read_only = true;
-        left_turn_scale_ = declare_parameter("left_turn_scale", 1.0, turn_scale_descriptor);
-        right_turn_scale_ = declare_parameter("right_turn_scale", 1.0, turn_scale_descriptor);
-        if (!std::isfinite(left_turn_scale_) || left_turn_scale_ <= 0.0 ||
-            !std::isfinite(right_turn_scale_) || right_turn_scale_ <= 0.0) {
-            throw std::system_error(std::make_error_code(std::errc::invalid_argument),
-                                    "Turn scales must be finite and positive");
-        }
+        calibration_.left_breakaway = declare_calibration("left_breakaway", calibration_.left_breakaway);
+        calibration_.right_breakaway = declare_calibration("right_breakaway", calibration_.right_breakaway);
+        calibration_.turn_gain = declare_calibration("turn_gain", calibration_.turn_gain);
+        calibration_.left_turn_scale = declare_calibration("left_turn_scale", calibration_.left_turn_scale);
+        calibration_.right_turn_scale = declare_calibration("right_turn_scale", calibration_.right_turn_scale);
 
         rclcpp::QoS qos_profile(1); // history depth
         qos_profile.reliability(rclcpp::ReliabilityPolicy::BestEffort);
@@ -64,7 +60,18 @@ public:
 private:
     using Clock = std::chrono::steady_clock;
     static constexpr std::chrono::milliseconds command_timeout{500};
-    static constexpr int max_wheel_command = 300;
+
+    double declare_calibration(const std::string & name, double default_value)
+    {
+        rcl_interfaces::msg::ParameterDescriptor descriptor;
+        descriptor.read_only = true;
+        const double value = declare_parameter(name, default_value, descriptor);
+        if (!std::isfinite(value) || value <= 0.0 || value > motor_interface::max_wheel_command) {
+            throw std::system_error(std::make_error_code(std::errc::invalid_argument),
+                                    name + " must be positive and at most 300");
+        }
+        return value;
+    }
 
     void motor_callback(const geometry_msgs::msg::Twist::SharedPtr msg)
     {
@@ -72,12 +79,6 @@ private:
         angular_v_ = msg->angular.z;
         last_command_ = Clock::now();
         has_command_ = std::isfinite(linear_v_) && std::isfinite(angular_v_);
-    }
-
-    static int wheel_command(double value)
-    {
-        constexpr int deadzone = 5;
-        return std::abs(value) < deadzone ? 0 : static_cast<int>(value);
     }
 
     void command_loop()
@@ -88,26 +89,8 @@ private:
             return;
         }
 
-        constexpr double radius_m = 0.07;
-        constexpr double wheel_separation_m = 0.42;
-        constexpr double wheel_conversion = 504.0 / radius_m;
-        constexpr double turn_gain = 0.037;
-        const double turn = wheel_separation_m * 5.0 * angular_v_ / 2.0;
-        double left = wheel_conversion * (0.04 * linear_v_ - turn_gain * left_turn_scale_ * turn);
-        double right = wheel_conversion * (0.034 * linear_v_ + turn_gain * right_turn_scale_ * turn);
-        if (!std::isfinite(left) || !std::isfinite(right)) {
-            has_command_ = false;
-            send_command(0, 0);
-            return;
-        }
-
-        // Preserve the wheel ratio when either side reaches the serial command limit.
-        const double peak = std::max(std::abs(left), std::abs(right));
-        if (peak > max_wheel_command) {
-            left = left / peak * max_wheel_command;
-            right = right / peak * max_wheel_command;
-        }
-        send_command(wheel_command(left), wheel_command(right));
+        const auto wheels = motor_interface::mix_wheels(linear_v_, angular_v_, calibration_);
+        send_command(wheels.left, wheels.right);
     }
 
     void send_command(int left, int right)
@@ -131,8 +114,7 @@ private:
     rclcpp::TimerBase::SharedPtr timer_;
 
     int serial_port_;
-    double left_turn_scale_;
-    double right_turn_scale_;
+    motor_interface::WheelCalibration calibration_;
     double linear_v_ = 0.0;
     double angular_v_ = 0.0;
     Clock::time_point last_command_{};

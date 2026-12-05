@@ -132,10 +132,13 @@ def generate_launch_description():
                     odom_args=[
                         '--Reg/Strategy 1 --Icp/VoxelSize ',
                         LaunchConfiguration('icp_voxel_size'),
-                        ' --Icp/MaxCorrespondenceDistance 0.5 --Icp/Iterations 15 '
+                        # A turn of 0.1 rad moves a wall 5 m away by 0.5 m between scans.
+                        ' --Icp/MaxCorrespondenceDistance 0.8 --Icp/Iterations 15 '
                         '--Icp/PointToPlane true --Icp/PointToPlaneK 20 '
-                        '--Icp/CorrespondenceRatio 0.1 --OdomF2M/ScanMaxSize 15000 '
-                        '--OdomF2M/ScanSubtractRadius 0.1 --Odom/ScanKeyFrameThr 0.6',
+                        '--Icp/CorrespondenceRatio 0.1 --OdomF2M/ScanMaxSize 10000 '
+                        '--OdomF2M/ScanSubtractRadius ',
+                        LaunchConfiguration('icp_voxel_size'),
+                        ' --Odom/ScanKeyFrameThr 0.6',
                         IfElseSubstitution(
                             EqualsSubstitution(timing_trial, 'icp'),
                             if_value=' --Icp/DownsamplingStep 2',
@@ -160,17 +163,8 @@ def generate_launch_description():
                 'fridgebot_controller::PoseTimedRotationShim',
         },
     )
-    trial_params = IfElseSubstitution(
-        EqualsSubstitution(timing_trial, 'mppi'),
-        if_value=RewrittenYaml(
-            source_file=params_file,
-            param_rewrites={'controller_server.ros__parameters.FollowPath.batch_size': '1000'},
-            convert_types=True,
-        ),
-        else_value=params_file,
-    )
     nav_params = RewrittenYaml(
-        source_file=trial_params,
+        source_file=params_file,
         param_rewrites={
             'odom_topic': odom_topic,
             'planner_server.ros__parameters.GridBased.allow_unknown': 'false',
@@ -190,12 +184,12 @@ def generate_launch_description():
             description='Yaw of the Velodyne mount relative to base_link, in radians.',
         ),
         DeclareLaunchArgument(
-            'timing_trial', default_value='baseline', choices=['baseline', 'icp', 'mppi'],
-            description='Use the supplied settings, downsample ICP by 2, or use 1000 MPPI samples.',
+            'timing_trial', default_value='baseline', choices=['baseline', 'icp'],
+            description='Use the supplied settings or downsample ICP by 2.',
         ),
         DeclareLaunchArgument(
-            'icp_voxel_size', default_value='0.15',
-            description='Voxel size in meters for ICP odometry. Use 0.10 to compare the prior setting.',
+            'icp_voxel_size', default_value='0.20',
+            description='Voxel size in meters for ICP odometry. Use 0.15 to compare the prior setting.',
         ),
         DeclareLaunchArgument(
             'database_path', default_value='',
@@ -215,8 +209,8 @@ def generate_launch_description():
             description='Start the Arduino interface on the collision monitor output.',
         ),
         DeclareLaunchArgument(
-            'reverse_return', default_value='false',
-            description='Backtrack in reverse after the turnaround point.',
+            'reverse_return', default_value='true',
+            description='Back up along the route after the turnaround point. Set false to turn and drive home.',
         ),
         DeclareLaunchArgument(
             'motor_log_level', default_value='info',
