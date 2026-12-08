@@ -6,7 +6,7 @@ from math import atan2, cos, floor, hypot, isfinite, sin
 
 from action_msgs.msg import GoalStatus
 from geometry_msgs.msg import PointStamped, PoseStamped, PoseWithCovarianceStamped
-from nav2_msgs.action import NavigateToPose
+from nav2_msgs.action import DockRobot, NavigateToPose, UndockRobot
 from nav_msgs.msg import OccupancyGrid, Path
 import rclpy
 from rclpy.action import ActionClient
@@ -19,6 +19,8 @@ from std_srvs.srv import Trigger
 from tf2_geometry_msgs import do_transform_pose
 from tf2_ros import Buffer, TransformException, TransformListener
 from visualization_msgs.msg import Marker, MarkerArray
+
+from waypoint_navigation.docking import DOCK_ACTION, UNDOCK_ACTION
 
 
 @dataclass(frozen=True)
@@ -41,10 +43,17 @@ class WaypointReturn(Node):
         self.declare_parameter('enable_icp_recovery', False)
         self.declare_parameter('waypoint_position_tree', '')
         self.declare_parameter('reverse_return_tree', '')
+        self.declare_parameter('dock_at_turnaround', False)
+        self.declare_parameter('dock_dwell', 3.0)  # Seconds to stay docked before backing out.
         self._map = None
         self._tf = Buffer(node=self)
         self._tf_listener = TransformListener(self._tf, self)
         self._nav = ActionClient(self, NavigateToPose, 'navigate_to_pose')
+        self._dock = ActionClient(self, DockRobot, DOCK_ACTION)
+        self._undock = ActionClient(self, UndockRobot, UNDOCK_ACTION)
+        self._docking = None  # 'dock', 'dwell' or 'undock' while at the turnaround point. Holds back the return.
+        self._dock_handle = None
+        self._dwell_timer = None
         self._pending: deque[Waypoint] = deque()
         self._visited: list[Waypoint] = []
         self._reversed_legs: list[bool] = []  # Driving direction of each finished outbound leg.
@@ -246,6 +255,8 @@ class WaypointReturn(Node):
     def _send_next_goal(self):
         if self._active is not None or not self._pending or not self._tf_ready:
             return  # _watch_tf sends the goal when localization is ready.
+        if self._docking is not None:
+            return  # The return starts after the robot backs away from the box.
 
         waypoint = self._pending.popleft()
         if not self._nav.server_is_ready():
@@ -354,7 +365,10 @@ class WaypointReturn(Node):
             if waypoint is self._turnaround:
                 self._returning = True
                 self._queue_return()
-                self.get_logger().info('Reached the turnaround point. Returning home.')
+                if self.get_parameter('dock_at_turnaround').value:
+                    self._start_docking()
+                else:
+                    self.get_logger().info('Reached the turnaround point. Returning home.')
             else:
                 self._visited.append(waypoint)
 
@@ -372,15 +386,99 @@ class WaypointReturn(Node):
             for stop, reverse in zip(stops, reversed(self._reversed_legs))
         )
 
+    def _start_docking(self):
+        if not self._dock.server_is_ready():
+            self.get_logger().error(
+                'Reached the turnaround point, but the box docker is not running. Returning without docking.')
+            return
+        self.get_logger().info('Reached the turnaround point. Docking to the box before returning.')
+        self._docking = 'dock'
+        goal = DockRobot.Goal()
+        goal.use_dock_id = False
+        goal.navigate_to_staging_pose = False
+        self._dock.send_goal_async(goal).add_done_callback(self._on_dock_response)
+
+    def _start_undock(self):
+        if not self._undock.server_is_ready():
+            self.get_logger().error('The box docker stopped. Returning without backing out first.')
+            self._finish_docking()
+            return
+        self._docking = 'undock'
+        self._undock.send_goal_async(UndockRobot.Goal()).add_done_callback(self._on_dock_response)
+
+    def _on_dock_response(self, future):
+        try:
+            handle = future.result()
+        except Exception as error:
+            self.get_logger().error(f'Box docker request failed. {error}')
+            handle = None
+        if handle is None or not handle.accepted:
+            if self._cancel_requested:
+                self._reset()
+                self.get_logger().info('Docking canceled. Queued waypoints cleared.')
+            else:
+                self.get_logger().error(f'The box docker rejected the {self._docking} request.')
+                self._next_docking_step(succeeded=False)
+            return
+        self._dock_handle = handle
+        handle.get_result_async().add_done_callback(self._on_dock_result)
+        if self._cancel_requested:
+            handle.cancel_goal_async().add_done_callback(self._on_cancel_response)
+
+    def _on_dock_result(self, future):
+        self._dock_handle = None
+        if self._cancel_requested:
+            self._reset()
+            self.get_logger().info('Docking stopped. Queued waypoints cleared.')
+            return
+        try:
+            result = future.result()
+            succeeded = result.status == GoalStatus.STATUS_SUCCEEDED and result.result.success
+            code = result.result.error_code
+        except Exception as error:
+            self.get_logger().error(f'Box docker result request failed. {error}')
+            succeeded, code = False, None
+        if not succeeded and code is not None:
+            self.get_logger().error(f'Box docker {self._docking} failed with error {code}. See the box_docker log.')
+        self._next_docking_step(succeeded=succeeded)
+
+    def _next_docking_step(self, *, succeeded):
+        if self._docking == 'dock':
+            if not succeeded:
+                self.get_logger().error('Docking failed. Backing away from the box and returning home.')
+                self._start_undock()
+                return
+            dwell = float(self.get_parameter('dock_dwell').value)
+            self.get_logger().info(f'Docked. Backing out in {dwell:.0f} s.')
+            self._docking = 'dwell'
+            self._dwell_timer = self.create_timer(max(dwell, 0.01), self._on_dwell_done)
+        else:
+            if not succeeded:
+                self.get_logger().warning('Backing out failed. Returning home from here.')
+            self._finish_docking()
+
+    def _on_dwell_done(self):
+        self.destroy_timer(self._dwell_timer)
+        self._dwell_timer = None
+        if self._docking == 'dwell':
+            self._start_undock()
+
+    def _finish_docking(self):
+        self._docking = None
+        self.get_logger().info('Returning home.')
+        self._send_next_goal()
+        self._publish_markers()
+
     def _cancel_mission(self, _request, response):
         if not self._cancel_requested:
             self._pending.clear()
-            if self._active is None:
+            if self._active is None and self._docking in (None, 'dwell'):
                 self._reset()
             else:
                 self._cancel_requested = True
-                if self._goal_handle is not None:
-                    self._goal_handle.cancel_goal_async().add_done_callback(self._on_cancel_response)
+                handle = self._goal_handle if self._active is not None else self._dock_handle
+                if handle is not None:  # Otherwise the goal response cancels it.
+                    handle.cancel_goal_async().add_done_callback(self._on_cancel_response)
                 self._publish_markers()
         response.success = True
         response.message = (
@@ -413,6 +511,11 @@ class WaypointReturn(Node):
         self._returning = False
         self._cancel_requested = False
         self._holding = False
+        self._docking = None
+        self._dock_handle = None
+        if self._dwell_timer is not None:
+            self.destroy_timer(self._dwell_timer)
+            self._dwell_timer = None
         if not keep_markers:
             self._publish_markers()
 

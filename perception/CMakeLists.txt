@@ -48,4 +48,10 @@ install(TARGETS
   DESTINATION lib/${PROJECT_NAME}
 )
 
+if(BUILD_TESTING)
+  find_package(ament_cmake_gtest REQUIRED)
+  ament_add_gtest(face_fit_test test/face_fit_test.cpp)
+  target_include_directories(face_fit_test PRIVATE src)
+endif()
+
 ament_package()
