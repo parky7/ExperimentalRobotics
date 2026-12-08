@@ -37,6 +37,8 @@ def generate_launch_description():
     timing_trial = LaunchConfiguration('timing_trial')
     reverse_return = LaunchConfiguration('reverse_return')
     dock_at_turnaround = LaunchConfiguration('dock_at_turnaround')
+    lidar_only = LaunchConfiguration('lidar_only_mapping')
+    with_camera = IfElseSubstitution(lidar_only, if_value='false', else_value='true')
     mapping = GroupAction(
         condition=IfCondition(LaunchConfiguration('start_mapping')),
         actions=[
@@ -109,10 +111,13 @@ def generate_launch_description():
                     odom_topic=odom_topic,
                     visual_odometry='false',
                     icp_odometry='true',
-                    subscribe_rgbd='true',
+                    # lidar_only_mapping drops the camera from RTAB-Map, to compare pose delay with RGB-D sync.
+                    depth=with_camera,
+                    subscribe_rgb=with_camera,
+                    subscribe_rgbd=with_camera,
                     wait_for_transform='0.5',
                     approx_sync_max_interval='0.5',
-                    rgbd_sync='true',
+                    rgbd_sync=with_camera,
                     rgb_topic='/camera/camera/color/image_raw',
                     depth_topic='/camera/camera/aligned_depth_to_color/image_raw',
                     camera_info_topic='/camera/camera/color/camera_info',
@@ -150,12 +155,13 @@ def generate_launch_description():
                             if_value=' --Icp/DownsamplingStep 2',
                         ),
                     ],
-                    args=(
-                        '--Reg/Strategy 2 --Reg/Force3DoF true --Grid/Sensor 2 '
-                        '--Grid/3D false --Grid/RayTracing true --Grid/CellSize 0.05 '
+                    args=[
+                        '--Reg/Strategy 2 --Reg/Force3DoF true --Grid/Sensor ',
+                        IfElseSubstitution(lidar_only, if_value='0', else_value='2'),
+                        ' --Grid/3D false --Grid/RayTracing true --Grid/CellSize 0.05 '
                         '--Grid/RangeMax 10.0 --Grid/MaxObstacleHeight 1.5 '
                         '--Grid/DepthDecimation 4 --RGBD/NeighborLinkRefining true'
-                    ),
+                    ],
                 ),
             ]),
         ],
@@ -177,6 +183,10 @@ def generate_launch_description():
             'global_costmap.global_costmap.ros__parameters.static_layer.map_topic': '/map',
             'collision_monitor.ros__parameters.cmd_vel_out_topic': VELOCITY_TOPIC,
             'enable_stamped_cmd_vel': 'false',
+            # The installed tree, wherever the workspace is.
+            'bt_navigator.ros__parameters.default_nav_to_pose_bt_xml': PathJoinSubstitution([
+                FindPackageShare('waypoint_navigation'), 'behavior_trees', 'no_recovery.xml',
+            ]),
         },
         convert_types=True,
     )
@@ -204,6 +214,10 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'start_mapping', default_value='true',
             description='Start the physical sensors, ICP odometry and RTAB-Map.',
+        ),
+        DeclareLaunchArgument(
+            'lidar_only_mapping', default_value='false', choices=['true', 'false'],
+            description='Map with the Velodyne alone, without RealSense RGB-D sync. For comparing pose delay.',
         ),
         DeclareLaunchArgument('rviz', default_value='true'),
         DeclareLaunchArgument(

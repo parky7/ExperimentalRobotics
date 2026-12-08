@@ -49,10 +49,11 @@ bt_navigator:
     default_cancel_timeout: 500  # Allow the controller to acknowledge a waypoint stop.
     wait_for_service_timeout: 1000
     action_server_result_timeout: 900.0
-    # Checked once, after the controller has stopped within 0.25 m of the end of the plan. Leave room
+    # Checked once, after the controller has stopped within 0.08 m of the end of the plan. Leave room
     # for the planner tolerance (0.10 m) and localization noise, or a reached waypoint ends the route.
-    goal_reached_tol: 0.40
-    default_nav_to_pose_bt_xml: "/home/victor/ros2_ws/ExperimentalRobotics/nav2_config/no_recovery.xml"
+    goal_reached_tol: 0.20
+    # nav2_bringup substitutes $(find-pkg-share) in this file. The live launch also sets it explicitly.
+    default_nav_to_pose_bt_xml: "$(find-pkg-share waypoint_navigation)/behavior_trees/no_recovery.xml"
     navigators: ["navigate_to_pose", "navigate_through_poses"]
     navigate_to_pose:
       plugin: "nav2_bt_navigator::NavigateToPoseNavigator"
@@ -87,24 +88,30 @@ controller_server:
     # Progress checker parameters
     progress_checker:
       plugin: "nav2_controller::PoseProgressChecker"
-      required_movement_radius: 0.15
+      # 0.10 m or 0.25 rad within 10 s. The slowest planned motion, 0.05 m/s after a 0.5 s start ramp,
+      # covers 0.10 m in about 2.5 s, and a turn in place at 0.25 rad/s covers 0.25 rad in about 2 s.
+      required_movement_radius: 0.10
       required_movement_angle: 0.25  # Count in-place rotation as progress.
       movement_time_allowance: 10.0
     # Goal checker parameters
     general_goal_checker:
       stateful: True
       plugin: "nav2_controller::SimpleGoalChecker"
-      xy_goal_tolerance: 0.25
+      xy_goal_tolerance: 0.08
       yaw_goal_tolerance: 0.25
+    # The controller stops when the measured pose is this close to the waypoint. Above the stopping budget
+    # at the approach floor (about 0.03 m, see "Speed and stopping" in the README), so the robot settles
+    # just short of the point instead of past it.
     waypoint_position_checker:
       plugin: "nav2_controller::PositionGoalChecker"
-      xy_goal_tolerance: 0.25
-    # Both controllers use the same speeds. The motor_interface calibration below has to turn the
-    # slowest of them into wheel motion, so check it there before raising a speed here.
+      xy_goal_tolerance: 0.08
+    # Both controllers use the same speeds. Keep cruise >= regulated minimum = approach floor >= the
+    # motor_interface breakaway_speed, and the approach floor well above the smoother deadband.
+    # Simulation-only values until lab staff measure the chassis. See "Speed and stopping" in the README.
     ReversePath:
       plugin: "fridgebot_controller::PoseTimedReversePath"
-      desired_linear_vel: 0.09
-      lookahead_dist: 0.6
+      desired_linear_vel: 0.08
+      lookahead_dist: 0.5
       use_velocity_scaled_lookahead_dist: false
       transform_tolerance: 0.5
       min_approach_linear_velocity: 0.05
@@ -113,7 +120,7 @@ controller_server:
       max_allowed_time_to_collision_up_to_carrot: 1.2
       use_regulated_linear_velocity_scaling: true
       regulated_linear_scaling_min_radius: 0.9
-      regulated_linear_scaling_min_speed: 0.06
+      regulated_linear_scaling_min_speed: 0.05
       use_cost_regulated_linear_velocity_scaling: true
       cost_scaling_dist: 0.35
       cost_scaling_gain: 1.0
@@ -121,17 +128,19 @@ controller_server:
       allow_reversing: true
       use_rotate_to_heading: false  # The plugin turns the rear toward the path with the next two values.
       rotate_to_heading_min_angle: 0.785
-      rotate_to_heading_angular_vel: 0.32
+      rotate_to_heading_angular_vel: 0.25
     FollowPath:
       plugin: "nav2_rotation_shim_controller::RotationShimController"
       primary_controller: "fridgebot_controller::ForwardPurePursuit"  # The upstream class name fails to load here.
-      # Turn in place only for sharp changes of direction. Drive an arc for the rest.
+      # Turn in place for sharp changes of direction, until within 0.15 rad of the path. While both sides
+      # roll forward the mixer can only steer about cruise / 2.7 m (turn_gain over counts_per_mps), so leave
+      # little heading error for pure pursuit to correct with an arc.
       angular_dist_threshold: 0.785
-      angular_disengage_threshold: 0.25
+      angular_disengage_threshold: 0.15
       max_alignment_pose_age: 0.50  # Seconds, for both alignment and path tracking on the live ICP stack.
       forward_sampling_distance: 0.3
       simulate_ahead_time: 1.0
-      rotate_to_heading_angular_vel: 0.32
+      rotate_to_heading_angular_vel: 0.25  # Also pure pursuit's turn in place. Match the smoother.
       # Request the full turn rate in one 0.1 s step. The velocity smoother limits the acceleration.
       # A lower value here ramps from measured odometry, which stays at zero until the wheels break away.
       max_angular_accel: 3.0
@@ -139,24 +148,27 @@ controller_server:
       rotate_to_heading_once: true
       closed_loop: false  # Ramp from the last command while the chassis is stationary.
       # Regulated pure pursuit
-      desired_linear_vel: 0.085
-      lookahead_dist: 0.6
+      desired_linear_vel: 0.08
+      lookahead_dist: 0.5
       use_velocity_scaled_lookahead_dist: false
       transform_tolerance: 0.5
-      min_approach_linear_velocity: 0.06
+      # Slow from cruise over the last approach_velocity_scaling_dist of path, down to the floor.
+      min_approach_linear_velocity: 0.05
       approach_velocity_scaling_dist: 0.6
       use_collision_detection: true
       max_allowed_time_to_collision_up_to_carrot: 1.0
       use_regulated_linear_velocity_scaling: true
       regulated_linear_scaling_min_radius: 0.9
-      regulated_linear_scaling_min_speed: 0.12
+      regulated_linear_scaling_min_speed: 0.05  # Must not exceed desired_linear_vel.
       use_cost_regulated_linear_velocity_scaling: true
       cost_scaling_dist: 0.35
       cost_scaling_gain: 1.0
       inflation_cost_scaling_factor: 3.0
       allow_reversing: false  # ReversePath handles the return.
       use_rotate_to_heading: true  # For corners within a leg and goals that specify a heading.
-      rotate_to_heading_min_angle: 0.785
+      # Turn in place when the carrot is more than 0.3 rad off. Near the waypoint the carrot gets close, and a
+      # small sideways error asks for an arc tighter than the mixer can drive (tools/route_sim compares 0.785).
+      rotate_to_heading_min_angle: 0.3
 
 local_costmap:
   local_costmap:
@@ -293,9 +305,9 @@ behavior_server:
     robot_base_frame: base_link
     transform_tolerance: 0.1
     simulate_ahead_time: 2.0
-    max_rotational_vel: 0.32  # Match the velocity smoother.
-    min_rotational_vel: 0.20
-    rotational_acc_lim: 0.5
+    max_rotational_vel: 0.25  # Match the velocity smoother.
+    min_rotational_vel: 0.15
+    rotational_acc_lim: 0.3
 
 waypoint_follower:
   ros__parameters:
@@ -337,13 +349,17 @@ velocity_smoother:
     stamp_smoothed_velocity_with_smoothing_time: False
     scale_velocities: False
     feedback: "OPEN_LOOP"
-    max_velocity: [0.10, 0.0, 0.15]
-    min_velocity: [-0.20, 0.0, -0.32]
-    max_accel: [0.05, 0.0, 0.05]
-    max_decel: [-0.05, 0.0, -0.05]
+    # Planned acceleration and deceleration happen here, upstream of the collision monitor, so a protective
+    # stop is never delayed by a ramp. Symmetric limits. Simulation-only until lab staff measure the chassis.
+    max_velocity: [0.10, 0.0, 0.25]
+    min_velocity: [-0.10, 0.0, -0.25]
+    max_accel: [0.10, 0.0, 0.30]
+    max_decel: [-0.15, 0.0, -0.40]
     odom_topic: "odom"
     odom_duration: 0.1
-    deadband_velocity: [0.05, 0.0, 0.02]  # Keep small steering corrections. The motors start from breakaway.
+    # Small, so a stop ramp reaches the motor interface almost to zero. The motor interface lowers the wheel
+    # effort continuously below breakaway_speed, so the wheels are not braked from breakaway in one step.
+    deadband_velocity: [0.01, 0.0, 0.02]
     velocity_timeout: 1.0
 
 collision_monitor:
@@ -380,14 +396,32 @@ collision_monitor:
 motor_interface:
   ros__parameters:
     yaw_feedback: true  # Adjust the turn until the RealSense gyro reads the requested yaw rate.
-    # Wheel counts = breakaway + counts for the requested speed. See "Calibrate the motors" in
-    # src/waypoint_navigation/README.md. Keep the decimal points, these must load as doubles.
-    left_breakaway: 100  # The 80 counts below, times the left/right ratio for straight driving.
-    right_breakaway: 90  # Measured for forward motion.
-    turn_gain: 150.0       # Counts per rad/s on each side, before yaw feedback.
-    # Scale each side's angular contribution.
+    # Unverified baselines, the last values driven on the floor. Lab staff replace them with measurements:
+    # see "Calibrate the motors" in src/waypoint_navigation/README.md. Whole numbers are accepted.
+    # Straight driving: counts = breakaway + counts_per_mps x speed, from breakaway_speed up. Slower
+    # requests get a proportional share of breakaway, so the effort reaches zero continuously.
+    left_breakaway: 100.0
+    right_breakaway: 90.0
+    left_counts_per_mps: 63.0
+    right_counts_per_mps: 49.0
+    breakaway_speed: 0.04       # m/s. At or below the approach floor in controller_server.
+    breakaway_turn_rate: 0.12   # rad/s. The same ramp for turning in place.
+    # Counts per rad/s, before yaw feedback, for a side with the mean counts_per_mps. Each side gets a share
+    # in proportion to its counts_per_mps, so both change speed equally and turns in place do not creep.
+    # turn_gain / mean counts_per_mps (now 2.7 m) acts as half the track; expect about half the wheel spacing
+    # times the skid factor. Measure both before trusting either.
+    turn_gain: 150.0
+    # Scale each side's angular contribution on top of that.
     left_turn_scale: 1.0
     right_turn_scale: 1.0
+    # Largest gyro correction, in counts. While driving it only moves effort between the sides.
+    max_drive_trim: 40.0
+    max_turn_trim: 120.0
+    # Between turning in place and driving, hold the wheels at zero until the gyro reads below
+    # settled_yaw_rate (rad/s), for at most turn_handoff (s). Otherwise the outer side coasts on from the
+    # turn and pushes the robot forward.
+    turn_handoff: 0.4
+    settled_yaw_rate: 0.05
 
 # Docks to the brown box with the RealSense. See "Dock to the box" in src/waypoint_navigation/README.md.
 # waypoint_navigation/docking.py lists every parameter. These are read at the start of each dock.
@@ -399,8 +433,11 @@ box_docker:
     # Stop and re-measure the box at these distances from base_link to the face. At the last one the whole width of
     # the box must still show in the perception window. The rest of the way is driven on ICP odometry alone.
     checkpoints: [0.9, 0.6]
-    approach_speed: 0.15   # m/s to the checkpoints. Keep both above the motors' breakaway speed.
-    final_speed: 0.12      # m/s for the blind leg.
+    # Speeds stay above the motor breakaway_speed and within the velocity smoother's limits.
+    approach_speed: 0.08   # m/s to the checkpoints.
+    final_speed: 0.06      # m/s for the blind leg.
+    undock_speed: 0.06     # m/s.
+    turn_speed: 0.25       # rad/s.
     final_tolerance: 0.03  # m. The robot corrects up to twice when it stops further off than this.
     stop_lead: 0.02        # m. Raise it if the robot coasts past the goal, lower it if it stops short.
     undock_distance: 0.6   # m to back straight out before the return. Clear the frame's floor legs.

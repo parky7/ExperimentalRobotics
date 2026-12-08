@@ -6,3 +6,4 @@ src/waypoint_navigation/config/
 src/waypoint_navigation/test/
 src/waypoint_navigation/waypoint_navigation/__pycache__/final_mission.cpython-312.pyc
 src/waypoint_navigation/waypoint_navigation/final_mission.py
+tools/route_sim/.build/

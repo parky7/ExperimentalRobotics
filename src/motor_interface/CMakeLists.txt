@@ -26,6 +26,8 @@ if(BUILD_TESTING)
   target_include_directories(uno_watchdog_test PRIVATE test/stubs)
   ament_add_gtest(wheel_mixer_test test/wheel_mixer_test.cpp)
   target_include_directories(wheel_mixer_test PRIVATE src)
+  ament_add_gtest(motor_loop_test test/motor_loop_test.cpp)
+  target_include_directories(motor_loop_test PRIVATE src)
 endif()
 
 ament_package()
