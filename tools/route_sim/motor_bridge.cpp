@@ -18,6 +18,7 @@ struct Calibration
     double max_drive_trim, max_turn_trim;
     int yaw_feedback;
     double turn_handoff, settled_yaw_rate;
+    double left_turn_breakaway, right_turn_breakaway;  // ignored by OLD_MOTOR, which turned from breakaway
 };
 }
 
@@ -103,6 +104,8 @@ struct Loop
         w.turn_gain = c.turn_gain;
         w.left_turn_scale = c.left_turn_scale;
         w.right_turn_scale = c.right_turn_scale;
+        w.left_turn_breakaway = c.left_turn_breakaway;
+        w.right_turn_breakaway = c.right_turn_breakaway;
         return w;
     }
     static motor_interface::LoopSettings make_settings(const Calibration & c)

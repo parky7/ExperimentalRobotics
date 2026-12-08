@@ -15,6 +15,10 @@ struct WheelCalibration
     // Counts each side adds per m/s of requested straight speed. The left motor needs more than the right.
     double left_counts_per_mps = 63.0;
     double right_counts_per_mps = 49.0;
+    // Counts at which each side starts a turn in place. Skid steering needs far more than rolling straight, so
+    // this is separate from the driving breakaway.
+    double left_turn_breakaway = 100.0;
+    double right_turn_breakaway = 90.0;
     // Requests at or above these get the full breakaway count. Slower requests get a proportional share, so a
     // stop ramp lowers the effort to zero instead of dropping it from breakaway in one step.
     double breakaway_speed = 0.04;      // m/s
@@ -123,8 +127,8 @@ inline Mix mix_wheels(double linear, double angular, double yaw_trim, const Whee
         const double direction = std::copysign(1.0, angular);
         const double rate = std::abs(angular);
         const double ramp = std::min(1.0, rate / calibration.breakaway_turn_rate);
-        const double base_left = calibration.left_breakaway * ramp;
-        const double base_right = calibration.right_breakaway * ramp;
+        const double base_left = calibration.left_turn_breakaway * ramp;
+        const double base_right = calibration.right_turn_breakaway * ramp;
         // Turn counts on each side, in the requested direction.
         const double wanted = direction * turn;
         const double highest = std::min((max_wheel_command - base_left) / sl, (max_wheel_command - base_right) / sr);

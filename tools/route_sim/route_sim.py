@@ -52,7 +52,8 @@ class Calibration(ctypes.Structure):
         'left_breakaway', 'right_breakaway', 'left_counts_per_mps', 'right_counts_per_mps', 'breakaway_speed',
         'breakaway_turn_rate', 'turn_gain', 'left_turn_scale', 'right_turn_scale', 'max_drive_trim',
         'max_turn_trim')] + [('yaw_feedback', ctypes.c_int)] + [
-        (name, ctypes.c_double) for name in ('turn_handoff', 'settled_yaw_rate')]
+        (name, ctypes.c_double) for name in (
+            'turn_handoff', 'settled_yaw_rate', 'left_turn_breakaway', 'right_turn_breakaway')]
 
 
 def load_bridge(motor_src, build_dir, old):
@@ -84,7 +85,8 @@ class MotorLoop:
             motor['left_breakaway'], motor['right_breakaway'], motor['left_counts_per_mps'],
             motor['right_counts_per_mps'], motor['breakaway_speed'], motor['breakaway_turn_rate'],
             motor['turn_gain'], motor['left_turn_scale'], motor['right_turn_scale'], motor['max_drive_trim'],
-            motor['max_turn_trim'], int(motor['yaw_feedback']), motor['turn_handoff'], motor['settled_yaw_rate'])))
+            motor['max_turn_trim'], int(motor['yaw_feedback']), motor['turn_handoff'], motor['settled_yaw_rate'],
+            motor['left_turn_breakaway'], motor['right_turn_breakaway'])))
         self._left = ctypes.c_int()
         self._right = ctypes.c_int()
 
@@ -172,6 +174,9 @@ def load_config(path, overrides=None):
         'yaw_feedback': bool(mi.get('yaw_feedback', True)),
         'turn_handoff': float(mi.get('turn_handoff', 0.0)),  # absent before this change
         'settled_yaw_rate': float(mi.get('settled_yaw_rate', 0.05)),
+        # Absent before turning in place had its own breakaway; it used the driving breakaway then.
+        'left_turn_breakaway': float(mi.get('left_turn_breakaway', mi['left_breakaway'])),
+        'right_turn_breakaway': float(mi.get('right_turn_breakaway', mi['right_breakaway'])),
     }
     config = Config(
         controller_frequency=float(cs['controller_frequency']),
@@ -228,6 +233,10 @@ class Chassis:
 
 
 CHASSIS = Chassis()
+# tools/drive_steps.py on the lab floor, 2026-12-08: starts from rest at about 38 counts, rolls at about
+# 18 + 170 x speed, against the calibrated 30 + 110 x speed. Turning in place was not measured.
+MEASURED = Chassis(breakaway_scale=(38.0 / 30.0, 38.0 / 30.0), slope_scale=(170.0 / 110.0, 170.0 / 110.0),
+                   kinetic=18.0 / 38.0)
 
 
 class Plant:
@@ -237,6 +246,8 @@ class Plant:
                   motor['right_breakaway'] * chassis.breakaway_scale[1]]
         self.k = [motor['left_counts_per_mps'] * chassis.slope_scale[0],
                   motor['right_counts_per_mps'] * chassis.slope_scale[1]]
+        # Turning in place is calibrated separately and was not measured: assume it matches.
+        self.bt = [motor['left_turn_breakaway'], motor['right_turn_breakaway']]
         self.turn_gain = motor['turn_gain'] * chassis.turn_scale
         self.s = [0.0, 0.0]
         self.x, self.y, self.yaw = pose
@@ -247,7 +258,7 @@ class Plant:
         pivot = counts[0] * counts[1] < 0
         for side in (0, 1):
             c, s, k = counts[side], self.s[side], self.k[side]
-            b = self.b[side] * (self.c.pivot_scrub if pivot else 1.0)
+            b = self.bt[side] * self.c.pivot_scrub if pivot else self.b[side]
             rolling = b * self.c.kinetic
             if s == 0.0:
                 if abs(c) <= b:
@@ -836,7 +847,8 @@ def main():
                        slope_scale=(rng.uniform(0.9, 1.1), rng.uniform(0.9, 1.1)),
                        drift=rng.uniform(-0.03, 0.03), turn_scale=rng.uniform(0.9, 1.1))
 
-    variants = [('Nominal chassis: calibration within 2 %, tau 1.0 s', CHASSIS)]
+    variants = [('Nominal chassis: calibration within 2 %, tau 1.0 s', CHASSIS),
+                ('Measured floor 2026-12-08: starts at 38, rolls at 18 + 170 x speed', MEASURED)]
     if args.sensitivity:
         variants += [
             ('Breakaway 5 % lower than calibrated', replace(CHASSIS, breakaway_scale=(0.95, 0.95))),
@@ -848,9 +860,10 @@ def main():
         runs = []
         for sc in scenarios():
             for seed in range(args.seeds):
-                chassis = chassis_for(seed, base) if base is CHASSIS else replace(chassis_for(seed, base),
-                                                                                  breakaway_scale=base.breakaway_scale,
-                                                                                  kinetic=base.kinetic, tau=base.tau)
+                chassis = chassis_for(seed, base)
+                if base is not CHASSIS:
+                    chassis = replace(chassis, breakaway_scale=base.breakaway_scale, kinetic=base.kinetic, tau=base.tau,
+                                      slope_scale=tuple(a * b for a, b in zip(chassis.slope_scale, base.slope_scale)))
                 runs.append(Run(sc, cfg, lib, chassis, seed).run())
         summarize(runs, cfg, label)
     safety_checks(cfg, lib, CHASSIS)

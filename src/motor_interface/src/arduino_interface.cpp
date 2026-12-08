@@ -29,6 +29,10 @@ public:
             declare_number("left_counts_per_mps", calibration.left_counts_per_mps, 0.0, 1000.0);
         calibration.right_counts_per_mps =
             declare_number("right_counts_per_mps", calibration.right_counts_per_mps, 0.0, 1000.0);
+        calibration.left_turn_breakaway =
+            declare_number("left_turn_breakaway", calibration.left_turn_breakaway, 1.0, max_wheel_command);
+        calibration.right_turn_breakaway =
+            declare_number("right_turn_breakaway", calibration.right_turn_breakaway, 1.0, max_wheel_command);
         calibration.breakaway_speed = declare_number("breakaway_speed", calibration.breakaway_speed, 0.01, 0.5);
         calibration.breakaway_turn_rate =
             declare_number("breakaway_turn_rate", calibration.breakaway_turn_rate, 0.02, 1.0);

@@ -16,8 +16,8 @@ using motor_interface::side_effort;
 namespace
 {
 // Speeds from nav2_params.yaml.
-constexpr double cruise = 0.08;
-constexpr double approach_floor = 0.05;
+constexpr double cruise = 0.12;
+constexpr double approach_floor = 0.10;
 constexpr double turn_rate = 0.25;
 constexpr double max_turn_trim = 120.0;
 
@@ -152,6 +152,23 @@ TEST(WheelMixer, TurningInPlaceDrivesBothSidesInOppositeDirections)
     const Mix slow = mix_wheels(0.0, sign * 0.03, 0.0, c);
     EXPECT_LT(std::abs(slow.counts.right), c.right_breakaway * 0.5);
   }
+}
+
+// Skid steering needs far more effort to start a turn in place than to roll straight, so the two breakaways
+// are set separately.
+TEST(WheelMixer, TurningInPlaceUsesItsOwnBreakaway)
+{
+  WheelCalibration c;
+  c.left_breakaway = 28.0;
+  c.right_breakaway = 28.0;
+  c.left_turn_breakaway = 100.0;
+  c.right_turn_breakaway = 90.0;
+  const Mix pivot = mix_wheels(0.0, turn_rate, 0.0, c);
+  EXPECT_LT(pivot.counts.left, -c.left_turn_breakaway);
+  EXPECT_GT(pivot.counts.right, c.right_turn_breakaway);
+  const Mix drive = mix_wheels(cruise, 0.0, 0.0, c);
+  EXPECT_LT(drive.counts.left, c.left_turn_breakaway);
+  EXPECT_GT(drive.counts.left, c.left_breakaway);
 }
 
 // The sides have different counts_per_mps. Equal turn counts would spin the right side faster than the left,

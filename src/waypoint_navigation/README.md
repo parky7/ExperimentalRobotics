@@ -177,17 +177,17 @@ Launch with `dock_at_turnaround:=true`. Click the turnaround point about 1 m str
 
 ## Speed and stopping
 
-The robot has tipped while stopping. Every value below is simulation-only until lab staff measure the chassis (see [Measurements for lab staff](#measurements-for-lab-staff)).
+The robot has tipped while stopping. The speeds below follow the 2026-12-08 `drive_steps` measurements (see [Calibrate the motors](#calibrate-the-motors)): the robot stalls below about 0.10 m/s, so nothing asks for less. Stopping and turning are still simulation-only until lab staff measure them (see [Measurements for lab staff](#measurements-for-lab-staff)).
 
 | Stage | Setting in `nav2_params.yaml` |
 |---|---|
-| Cruise | 0.08 m/s (`desired_linear_vel`, both controllers) |
-| Approach | Slows over the last 0.6 m of path (`approach_velocity_scaling_dist`) to 0.05 m/s (`min_approach_linear_velocity`, equal to `regulated_linear_scaling_min_speed`) |
+| Cruise | 0.12 m/s (`desired_linear_vel`, both controllers) |
+| Approach | Slows over the last 0.6 m of path (`approach_velocity_scaling_dist`) to 0.10 m/s (`min_approach_linear_velocity`, equal to `regulated_linear_scaling_min_speed`) |
 | Turn in place | 0.25 rad/s in the rotation shim, pure pursuit and the behavior server |
-| Velocity smoother | ±0.10 m/s and ±0.25 rad/s. Speeds up at 0.10 m/s² and 0.30 rad/s², slows at 0.15 m/s² and 0.40 rad/s². Deadband 0.01 m/s and 0.02 rad/s. Open loop. |
+| Velocity smoother | ±0.12 m/s and ±0.25 rad/s. Speeds up at 0.10 m/s² and 0.30 rad/s², slows at 0.15 m/s² and 0.40 rad/s². Deadband 0.01 m/s and 0.02 rad/s. Open loop. |
 | Arrival | The controller stops within 0.20 m of the point (the RViz disc), or the coordinator moves on once the robot has driven past it no more than 0.35 m to the side. The next leg waits until the robot has stood still for 0.6 s. |
 
-Keep cruise ≥ the regulated minimum = the approach floor ≥ `breakaway_speed` (0.04 m/s) > the smoother's linear deadband. The earlier values broke each of these:
+Keep cruise ≥ the regulated minimum = the approach floor ≥ `breakaway_speed` (0.08 m/s) > the smoother's linear deadband, and the floor at or above the slowest speed the robot holds (about 0.10 m/s). The earlier values broke each of these:
 
 - The regulated minimum of 0.12 m/s was above the 0.085 m/s cruise.
 - The 0.06 m/s approach floor sat just above a 0.05 m/s deadband, so a slowing command fell from 0.05 m/s straight to zero.
@@ -195,9 +195,9 @@ Keep cruise ≥ the regulated minimum = the approach floor ≥ `breakaway_speed`
 
 Planned stops come from the controller and smoother. The collision monitor comes after them, only ever lowers the command, and its stop reaches the Arduino at once.
 
-**Stopping budget.** From the 0.05 m/s floor, the smoother reaches zero in 0.33 s, covering about 0.008 m. Pose delay adds about 0.3 s × 0.05 m/s = 0.015 m: ICP runs every 0.1 s and arrives about 0.12 s late, then the 20 Hz controller, smoother and motor loop each add a step. With margin that is about 0.03 m, well inside the 0.20 m tolerance, so the robot stops short of the point instead of past it: about 0.16 m short in the simulator. On the floor, 0.08 m was tighter than the robot tracked: it passed beside points and looped back to them. Before raising cruise or the floor, measure the deceleration and delay, and lengthen the approach or widen the tolerance to match.
+**Stopping budget.** From the 0.10 m/s floor, the smoother reaches zero in 0.67 s, covering about 0.033 m; on the floor friction stops the wheels sooner, once the effort drops below about 31 counts. Pose delay adds about 0.3 s × 0.10 m/s = 0.03 m: ICP runs every 0.1 s and arrives about 0.12 s late, then the 20 Hz controller, smoother and motor loop each add a step. With margin that is about 0.08 m, inside the 0.20 m tolerance, so the robot stops short of the point instead of past it: 0.05–0.11 m short in the simulator. On the floor, 0.08 m was tighter than the robot tracked: it passed beside points and looped back to them. Before raising cruise or the floor, measure the deceleration and delay, and lengthen the approach or widen the tolerance to match.
 
-**Simulator.** `tools/route_sim/route_sim.py` checks these settings without ROS or hardware. It re-implements the Nav2 controller, rotation shim, smoother, collision monitor and goal checker, and compiles the real `motor_loop.hpp` against a simple model of each drive side. The model includes breakaway and its calibration error, drivetrain lag, ICP delay and gyro feedback. It reports peak speed, cruise variation, acceleration and deceleration, distance past each waypoint, final error and settle time. It covers straight legs, short legs, left and right turns, a tight corner, the full return, an obstacle stop and stale localization. Its chassis numbers are assumptions, not measurements.
+**Simulator.** `tools/route_sim/route_sim.py` checks these settings without ROS or hardware. It re-implements the Nav2 controller, rotation shim, smoother, collision monitor and goal checker, and compiles the real `motor_loop.hpp` against a simple model of each drive side. The model includes breakaway and its calibration error, drivetrain lag, ICP delay and gyro feedback. It reports peak speed, cruise variation, acceleration and deceleration, distance past each waypoint, final error and settle time. It covers straight legs, short legs, left and right turns, a tight corner, the full return, an obstacle stop and stale localization. Its nominal chassis matches the calibration exactly; the second table uses the 2026-12-08 measurements (starts at about 38 counts, rolls at 18 + 170 × speed). Turning in place and lag are assumptions.
 
 ```bash
 python3 -m venv /tmp/route-sim && /tmp/route-sim/bin/pip install pyyaml
@@ -206,26 +206,26 @@ python3 -m venv /tmp/route-sim && /tmp/route-sim/bin/pip install pyyaml
 
 ## Calibrate the motors
 
-Without wheel encoders, `arduino_interface` sets each wheel's effort from a model of the drivetrain and never sees the wheel speed. The robot drives at the requested speed only if that model matches the chassis. Cruise is only 4 to 5 counts above breakaway, so the speed depends heavily on the breakaway values. In the simulator, breakaway 5 % below the calibrated count doubles the cruise speed, and 5 % above it stops the robot. The values in `nav2_params.yaml` are unverified baselines.
+Without wheel encoders, `arduino_interface` sets each wheel's effort from a model of the drivetrain and never sees the wheel speed. The robot drives at the requested speed only if that model matches the chassis. The usable band is narrow: on the lab floor the robot does not hold any speed below about 0.10 m/s, so the speed depends heavily on the breakaway values.
 
 Before the gyro correction:
 
 - **Driving:** each side gets `breakaway + counts_per_mps × |v|`, signed for the direction of travel. Below `breakaway_speed` the breakaway term shrinks in proportion, so a stop ramps the effort to zero instead of dropping it from breakaway in one step. Above the speed at which a side reaches 300 counts, both sides hold that speed.
 - **Steering while driving** moves counts above breakaway from the inner side to the outer side, never more than the inner side has. The pair never adds up to more than straight driving at the same speed, so steering cannot surge the robot. A sharper turn is cut, and the controller turns in place instead.
-- **Turning in place:** each side gets its breakaway count plus its share of `turn_gain × ω`, in opposite directions, with the same ramp below `breakaway_turn_rate`. A side's share follows its `counts_per_mps`, so both sides change speed by the same amount and the robot does not creep.
+- **Turning in place:** each side gets its turn breakaway (`left_turn_breakaway`, `right_turn_breakaway`, separate from driving because skid steering needs far more) plus its share of `turn_gain × ω`, in opposite directions, with the same ramp below `breakaway_turn_rate`. A side's share follows its `counts_per_mps`, so both sides change speed by the same amount and the robot does not creep.
 - **Gyro correction:** the RealSense gyro trims the turn until `/imu/data` reads the requested yaw rate. The trim is at most `max_drive_trim` (40) counts while driving and `max_turn_trim` (120) turning in place. It stops growing while a turn is cut. It restarts after every stop, reversal, or change between driving and turning, and whenever `/imu/data` is more than 0.2 s old.
 - **Handoff:** between turning in place and driving, both sides stop until the gyro reads below `settled_yaw_rate` (0.05 rad/s), for at most `turn_handoff` (0.4 s).
 - **Stops:** a zero or non-finite command, including a collision-monitor stop, is written to the Arduino at once. After 0.5 s without a command the host writes zeros. The Uno sketch zeros its outputs after 0.5 s without a valid line.
 
 | Command | Left | Right |
 |---|---|---|
-| Forward 0.08 m/s, cruise | 105 | 94 |
-| Forward 0.05 m/s, approach floor | 103 | 92 |
-| Forward 0.02 m/s, while stopping | 51 | 46 |
-| Reverse 0.08 m/s | -105 | -94 |
-| Forward 0.08 m/s, asked to turn right at 0.25 rad/s (turn cut) | 109 | 90 |
-| Turn in place at +0.25 rad/s | -142 | 123 |
-| Turn in place at +0.03 rad/s | -30 | 26 |
+| Forward 0.12 m/s, cruise | 43 | 43 |
+| Forward 0.10 m/s, approach floor | 41 | 41 |
+| Forward 0.04 m/s, while stopping | 19 | 19 |
+| Reverse 0.12 m/s | -43 | -43 |
+| Forward 0.12 m/s, asked to turn right at 0.25 rad/s (turn cut) | 56 | 30 |
+| Turn in place at +0.25 rad/s | -138 | 128 |
+| Turn in place at +0.03 rad/s | -30 | 27 |
 
 Whole-number parameter values are accepted. Edit the `motor_interface` section of `nav2_params.yaml` and restart the launch after each change. These values are read at startup.
 
@@ -240,7 +240,7 @@ ros2 topic pub -r 10 /cmd_vel_nav geometry_msgs/msg/Twist '{linear: {x: 0.05}}'
 
 #### Breakaway and rolling counts with `drive_steps`
 
-The 2026-12-08 floor trials drove at 0.5–0.7 m/s for 0.05–0.08 m/s commands: the 100/90-count breakaway is far above what this floor needs. Measure it before any other powered test. Start the stack with the motor node off, then run the motor node yourself in calibration mode, where each command becomes 1000 × speed counts on both sides:
+The 2026-12-08 floor trials drove at 0.5–0.7 m/s for 0.05–0.08 m/s commands: the old 100/90-count breakaway was far above what this floor needs. Repeat this whenever the floor, payload or battery changes. Start the stack with the motor node off, then run the motor node yourself in calibration mode, where each command becomes 1000 × speed counts on both sides:
 
 ```bash
 ros2 launch waypoint_navigation live_slam_navigation.launch.py \
@@ -257,13 +257,25 @@ python3 tools/drive_steps.py
 
 `drive_steps.py` refuses to run unless the motor node is in calibration mode. It starts at 21 counts and adds 5 every 3 s until `/icp_odom` shows the robot rolling, holds that for 3 s to measure the speed, then steps down until it stops. It sends zero and prints a table when done, after 2 m, after 120 s, when odometry goes stale, or on Ctrl+C. Repeat with `--reverse`. Then stop the calibration-mode motor node; never navigate with it.
 
+Results on 2026-12-08 (lab floor, both sides together; the reverse bag was empty, so reverse is from the printed table):
+
+| Counts | From rest | Rolling, stepping down |
+|---|---|---|
+| 21, 26, 31 | No motion | 31: slows to a stop over 3 s; 26: stops |
+| 36 | Started once (lurched to 0.10 m/s, then slowed to a stop), not the second time | 0.10–0.11 m/s, steady |
+| 41 | Started | 0.12–0.14 m/s |
+| 46 | Started in reverse (0.23 m/s) | |
+| about 100 | | 0.5 m/s (earlier motor-step bags) |
+
+Rolling counts fit about 18 + 170 × speed above 0.10 m/s. Nothing slower holds. `nav2_params.yaml` uses breakaway 30 and 110 counts per m/s, which gives 41–43 counts across the controllers' 0.10–0.12 m/s band (enough to start from rest) and runs at about 0.13–0.15 m/s. If the robot hesitates to start, especially in reverse, raise both breakaways by 3 to 5.
+
 Start at the lowest speeds. Record each value, the floor surface, and the payload:
 
 1. **Breakaway:** the counts at which the robot starts rolling from rest, forward and reverse, stepping the command up by 0.005 m/s every 3 s.
 2. **Rolling friction:** the counts at which a rolling robot stops when the command steps down. Report it if it is clearly below breakaway: the model then overspeeds. In the simulator, 10 % lower gives three times the cruise speed and 1.6 m/s² stops.
 3. **Slope:** the `/icp_odom` speed at 0.05, 0.08 and 0.10 m/s commands, which gives `counts_per_mps`. Earlier values differ almost fourfold: 235 and 200, then 63 and 49.
 4. **Straight-line drift** with `yaw_feedback: false`, which shows the left/right imbalance.
-5. **Turn:** the yaw rate turning in place at 0.10 and 0.25 rad/s with `yaw_feedback: false`, which gives `turn_gain`. `turn_gain` divided by the mean `counts_per_mps` acts as half the track: now 2.7 m, where about half the wheel spacing times the skid factor is expected. It sets how sharply the robot can steer while driving.
+5. **Turn:** the yaw rate turning in place at 0.10 and 0.25 rad/s with `yaw_feedback: false`, which gives `turn_gain`. `turn_gain` divided by the mean `counts_per_mps` acts as half the track: now 1.4 m, where about half the wheel spacing times the skid factor is expected. It sets how sharply the robot can steer while driving.
 6. **Response and stopping:** the time to reach a steady speed after a step, the deceleration, and the stopping distance after a zero command from 0.05 and 0.08 m/s. Repeat with a collision-monitor stop. Check the robot's stability while stopping.
 7. **Odometry:** `/icp_odom` rate, delay and gaps, `map → base_link` age, and whether the `/icp_odom` twist matches the change in pose. See [Compare timing with drive power off](#compare-timing-with-drive-power-off).
 8. **Footprint and LiDAR:** see item 3 of [Supervised hardware acceptance](#supervised-hardware-acceptance).
@@ -322,7 +334,7 @@ ros2 bag record -o "/tmp/fridgebot-trace-$(date +%Y%m%d-%H%M%S)" \
 | The final command drops below the smoothed command | Inspect collision-monitor state changes, scan age, footprint, and nearby returns. |
 | Final Twist is steady but the wheels reverse or stall | In an approved interface session add `motor_log_level:=motor_interface:=debug`. The interface logs every completed serial write. Compare the wheel signs with physical rotation and odometry. |
 
-Both controllers cruise at 0.08 m/s, slow to 0.05 m/s over the last 0.6 m, and turn in place at 0.25 rad/s. The smoother caps the final command at ±0.10 m/s and ±0.25 rad/s. See [Speed and stopping](#speed-and-stopping), and [Calibrate the motors](#calibrate-the-motors) for the wheel counts to expect at each speed.
+Both controllers cruise at 0.12 m/s, slow to 0.10 m/s over the last 0.6 m, and turn in place at 0.25 rad/s. The smoother caps the final command at ±0.12 m/s and ±0.25 rad/s. See [Speed and stopping](#speed-and-stopping), and [Calibrate the motors](#calibrate-the-motors) for the wheel counts to expect at each speed.
 
 ## Compare timing with drive power off
 
