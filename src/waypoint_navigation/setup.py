@@ -17,7 +17,11 @@ setup(
         (f'share/{package_name}/rviz', ['rviz/waypoints.rviz']),
     ],
     install_requires=['setuptools'],
+    tests_require=['pytest'],
     entry_points={
-        'console_scripts': ['waypoint_return = waypoint_navigation.waypoint_return:main'],
+        'console_scripts': [
+            'waypoint_return = waypoint_navigation.waypoint_return:main',
+            'box_docker = waypoint_navigation.box_docker:main',
+        ],
     },
 )

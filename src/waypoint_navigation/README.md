@@ -93,6 +93,58 @@ After the turnaround point the robot retraces the route with each leg driven in 
 
 To drive every leg forward and turn around instead, add `reverse_return:=false` to the launch. That return also checks the recorded home heading.
 
+## Dock to the box
+
+With `dock_at_turnaround:=true`, the robot docks to the brown box when it reaches the turnaround point. It stops `standoff` (8 cm, about 3 in) from the box face, waits `dock_dwell` (3 s), backs straight out by `undock_distance` (0.6 m), and then returns home through the waypoints as usual.
+
+The camera loses the box, or its depth, in the last 20–30 cm. The `box_docker` node therefore docks in stages, standing still for every measurement:
+
+1. It measures the box for 0.6 s and fits a line to the depth points on its face to find which way the face points.
+2. It drives to 0.9 m from the face, then 0.6 m (`checkpoints`). It stops at each to measure again, which corrects the earlier, longer-range estimates.
+3. It drives the rest of the way on ICP odometry alone. Every leg follows the line straight out from the face, so the robot ends square to it.
+4. It checks the final distance on odometry and corrects up to twice if it is more than `final_tolerance` (3 cm) off.
+
+The docker publishes to `/cmd_vel_nav`, so the velocity smoother and collision monitor still sit in front of the motors. The Velodyne converter drops returns within 0.9 m, so the collision monitor cannot stop the robot at the box. The docker stops and fails if the chassis does not move for 3 s while driving, if odometry stays stale for 1.5 s, or after 120 s. Nav2's `docking_server` is not used, because it needs a fresh detection on every cycle until it is docked and so fails once the camera goes blind.
+
+### Set up
+
+Build the perception package with the overlay and run it on a computer with a display, since it opens OpenCV windows. It now also publishes `/object_pose`, the face centre with its heading, and shows the fitted face angle in the RGB window.
+
+```bash
+colcon build --symlink-install --packages-up-to waypoint_navigation image_converter_pkg
+ros2 run image_converter_pkg image_converter
+```
+
+Set the `box_docker` section of `nav2_config/nav2_params.yaml`, then restart the launch:
+
+- `front_offset`: measure from `base_link` (the centre of the axle) to the front of the chassis.
+- `checkpoints`: place the robot this far from the face, measured from `base_link`, and check that the RGB window still outlines the whole width of the box with a `Face:` angle. Raise the last checkpoint if it does not. The blind leg grows accordingly.
+- `undock_distance`: back far enough for the chassis to clear the frame's floor legs before Nav2 plans the return.
+
+### Test it
+
+With drive power isolated, place the box 1–1.5 m in front of the robot and send a dock goal from a second terminal. Expect `Box found … ahead` in the launch output, then `Driving to 0.90 m` and commands on `/cmd_vel_nav`. With the wheels unpowered the docker stops after 3 s with `The chassis did not move`, which checks the stall stop. Ctrl+C on the goal cancels it.
+
+```bash
+ros2 action send_goal --feedback /box_docker/dock nav2_msgs/action/DockRobot \
+  '{use_dock_id: false, navigate_to_staging_pose: false}'
+ros2 action send_goal /box_docker/undock nav2_msgs/action/UndockRobot '{}'
+```
+
+In an approved powered test, with clear space and the physical stop in hand, repeat the dock and then the undock. The log ends with the final distance, side offset and heading, for example `Docked 0.327 m from the box face (goal 0.330 m), 0.012 m left of its centre line, turned 1.8° left of square.` Tape-measure the gap to compare. The RViz **Dock Approach** display draws the approach line and a green disc where `base_link` should stop. **Detected Box** shows what the camera sees.
+
+| Symptom | Change |
+|---|---|
+| Stops short every time | Lower `stop_lead` by 0.01. |
+| Coasts past and backs up | Raise `stop_lead` by 0.01. |
+| `Saw the box only … times` at the last checkpoint | Raise the last checkpoint so the box stays in view. |
+| `Face angle … from the line of sight` or `Face angle changed` | The face fit is unreliable. Check the `Face:` reading in the RGB window with the robot square to the box. |
+| Ends off to the side of the box | Start closer to the line straight out from the face, or lower `lookahead` to rejoin it sooner. |
+
+### Run it in a route
+
+Launch with `dock_at_turnaround:=true`. Click the turnaround point about 1 m straight out in front of the box, with the previous waypoint further back along the same line, so the robot arrives facing the box. Docking refuses to start more than 2.5 m from the box or 0.5 m to the side of its centre line. If docking fails, the robot backs out and returns home anyway, and the log gives the reason. The cancel service also stops docking.
+
 ## Calibrate the motors
 
 A wheel does not move until its command passes the breakaway count, and how many counts a turn needs depends on the floor. `arduino_interface` starts from these counts and then adjusts the turn until the RealSense gyro reads the requested yaw rate:
