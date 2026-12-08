@@ -21,6 +21,9 @@ struct LoopSettings
     // the gyro shows the turn has stopped (below settled_yaw_rate, rad/s).
     double turn_handoff = 0.4;
     double settled_yaw_rate = 0.05;
+    // Make the other end of the chassis the front. Turning base_link by 180° reverses its speed but not its
+    // yaw rate, so this negates the linear command only. Inverting both motors would reverse turns too.
+    bool reverse_drive = false;
 };
 
 enum class Motion {stopped, forward, reverse, turn_left, turn_right};
@@ -50,6 +53,7 @@ public:
             stop();
             return;
         }
+        if (settings_.reverse_drive) linear = -linear;
         linear_ = linear;
         angular_ = angular;
         last_command_ = now;

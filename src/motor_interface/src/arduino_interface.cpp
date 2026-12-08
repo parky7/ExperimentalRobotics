@@ -42,6 +42,9 @@ public:
         settings.yaw_feedback = declare_parameter("yaw_feedback", true);
         settings.turn_handoff = declare_number("turn_handoff", settings.turn_handoff, 0.0, 2.0);
         settings.settled_yaw_rate = declare_number("settled_yaw_rate", settings.settled_yaw_rate, 0.0, 1.0);
+        rcl_interfaces::msg::ParameterDescriptor read_only;
+        read_only.read_only = true;
+        settings.reverse_drive = declare_parameter("reverse_drive", false, read_only);
         settings_ = settings;
 
         loop_ = std::make_unique<motor_interface::MotorLoop>(
@@ -77,7 +80,8 @@ public:
         }
         timer_ = create_wall_timer(
             std::chrono::duration<double>(settings.period), std::bind(&MotorInterface::command_loop, this));
-        RCLCPP_INFO(get_logger(), "Motor Interface Started");
+        RCLCPP_INFO(get_logger(), "Motor Interface Started%s", settings.reverse_drive ?
+                    ". reverse_drive: forward commands run the motors backward; turns are unchanged." : "");
     }
 
     ~MotorInterface() override
