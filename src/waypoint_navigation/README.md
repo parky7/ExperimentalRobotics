@@ -108,9 +108,9 @@ ros2 service call /waypoint_return/cancel std_srvs/srv/Trigger '{}'
 
 Goals must be in known free map cells. Nav2 plans each leg independently, so put waypoints at the corners or doorways you want to revisit. RTAB-Map loop closures can shift features relative to previously clicked map coordinates. If a stored waypoint is no longer free, the coordinator stops sending goals and clears the route.
 
-RViz clicks specify a position, including the turnaround point. The controller stops within 0.08 m of the end of the plan, and the route advances if the robot is then within 0.20 m of the requested point. The coordinator sends the next leg once the robot has stood still for 0.6 s (`settle_time`), or after 4 s (`settle_timeout`) with a warning. Each outbound leg drives forward, or in reverse if the point is behind the robot, so it never starts with a turn of much more than 90°. The robot turns in place first when the path is more than 45° off, until it is within 0.15 rad of the path. It turns in place again whenever the point it steers for is more than 0.3 rad off, and finishes without a final heading adjustment.
+RViz clicks specify a position, including the turnaround point. The controller stops once `base_link` is within 0.20 m of the point, which is the disc drawn in RViz, and the route advances if the robot is then within 0.30 m of it (`goal_reached_tol`). If the robot drives past a point beside the disc instead, the coordinator counts it as reached once `base_link` crosses the line through the point square to the leg, up to 0.35 m to the side (`pass_corridor`). It logs `Drove past …` and starts the next leg instead of turning back. Home is excluded, and so are reverse legs. The coordinator sends the next leg once the robot has stood still for 0.6 s (`settle_time`), or after 4 s (`settle_timeout`) with a warning. Each outbound leg drives forward, or in reverse if the point is behind the robot, so it never starts with a turn of much more than 90°. The robot turns in place first when the path is more than 45° off, until it is within 0.15 rad of the path. It turns in place again whenever the point it steers for is more than 0.3 rad off, and finishes without a final heading adjustment.
 
-After the turnaround point the robot retraces the route with each leg driven in the opposite direction. A leg driven forward on the way out is driven in reverse on the way back. The coordinator logs the direction of every leg, for example `Return goal at (0.00, 0.00), driving in reverse`. At a corner of more than 45° the robot turns in place by the corner angle. It finishes within 0.08 m of each point without adjusting the home heading. Reverse legs use the costmap and collision monitor, and stop if the path calls for forward motion or the pose goes stale. Verify rear obstacle coverage first, because the Velodyne converter drops returns closer than 0.9 m. Start with a straight outbound leg and a turnaround point so the route home lies directly behind the robot.
+After the turnaround point the robot retraces the route with each leg driven in the opposite direction. A leg driven forward on the way out is driven in reverse on the way back. The coordinator logs the direction of every leg, for example `Return goal at (0.00, 0.00), driving in reverse`. At a corner of more than 45° the robot turns in place by the corner angle. It finishes within 0.20 m of each point without adjusting the home heading. Reverse legs use the costmap and collision monitor, and stop if the path calls for forward motion or the pose goes stale. Verify rear obstacle coverage first, because the Velodyne converter drops returns closer than 0.9 m. Start with a straight outbound leg and a turnaround point so the route home lies directly behind the robot.
 
 To drive every leg forward and turn around instead, add `reverse_return:=false` to the launch. That return also checks the recorded home heading.
 
@@ -135,6 +135,13 @@ Build the perception package with the overlay and run it on a computer with a di
 colcon build --symlink-install --packages-up-to waypoint_navigation image_converter_pkg
 ros2 run image_converter_pkg image_converter
 ```
+
+The detector only accepts a brown region whose size, measured at its depth, matches the box face: 41.5 cm across and 33 cm tall by default, within 25 %. Among those it picks the closest match, not the largest region. The whole width must be in view. The bottom of the face may be out of view close up. The RGB window outlines rejected regions in dark red and labels the accepted one `Box W x H m at D m`. Without a match the node logs the largest rejected region about every 2 s, for example `No brown region matches the 0.415 x 0.330 m box. Largest: 0.62 x 0.20 m at 1.30 m, fill 0.45`. Adjust with `--ros-args -p name:=value`:
+
+- `box_width`, `box_height`: the face the robot docks to. Swap them if it docks to the 33 cm side.
+- `size_tolerance` (0.25): the largest relative error in either dimension. A face seen at an angle measures wider, because a side of the box shows too.
+- `min_fill` (0.6): the share of its bounding rectangle a region must fill. A box face is solid; most noise is ragged.
+- `hsv_low` ([0, 35, 15]), `hsv_high` ([25, 255, 95]): the brown colour range as OpenCV hue (0–180), saturation and value.
 
 Set the `box_docker` section of `nav2_config/nav2_params.yaml`, then restart the launch:
 
@@ -176,7 +183,7 @@ The robot has tipped while stopping. Every value below is simulation-only until 
 | Approach | Slows over the last 0.6 m of path (`approach_velocity_scaling_dist`) to 0.05 m/s (`min_approach_linear_velocity`, equal to `regulated_linear_scaling_min_speed`) |
 | Turn in place | 0.25 rad/s in the rotation shim, pure pursuit and the behavior server |
 | Velocity smoother | ±0.10 m/s and ±0.25 rad/s. Speeds up at 0.10 m/s² and 0.30 rad/s², slows at 0.15 m/s² and 0.40 rad/s². Deadband 0.01 m/s and 0.02 rad/s. Open loop. |
-| Arrival | The controller stops within 0.08 m of the point. The next leg waits until the robot has stood still for 0.6 s. |
+| Arrival | The controller stops within 0.20 m of the point (the RViz disc), or the coordinator moves on once the robot has driven past it no more than 0.35 m to the side. The next leg waits until the robot has stood still for 0.6 s. |
 
 Keep cruise ≥ the regulated minimum = the approach floor ≥ `breakaway_speed` (0.04 m/s) > the smoother's linear deadband. The earlier values broke each of these:
 
@@ -186,7 +193,7 @@ Keep cruise ≥ the regulated minimum = the approach floor ≥ `breakaway_speed`
 
 Planned stops come from the controller and smoother. The collision monitor comes after them, only ever lowers the command, and its stop reaches the Arduino at once.
 
-**Stopping budget.** From the 0.05 m/s floor, the smoother reaches zero in 0.33 s, covering about 0.008 m. Pose delay adds about 0.3 s × 0.05 m/s = 0.015 m: ICP runs every 0.1 s and arrives about 0.12 s late, then the 20 Hz controller, smoother and motor loop each add a step. With margin that is about 0.03 m, inside the 0.08 m tolerance, so the robot stops just short of the point instead of past it. Before raising cruise or the floor, measure the deceleration and delay, and lengthen the approach or widen the tolerance to match.
+**Stopping budget.** From the 0.05 m/s floor, the smoother reaches zero in 0.33 s, covering about 0.008 m. Pose delay adds about 0.3 s × 0.05 m/s = 0.015 m: ICP runs every 0.1 s and arrives about 0.12 s late, then the 20 Hz controller, smoother and motor loop each add a step. With margin that is about 0.03 m, well inside the 0.20 m tolerance, so the robot stops short of the point instead of past it: about 0.16 m short in the simulator. On the floor, 0.08 m was tighter than the robot tracked: it passed beside points and looped back to them. Before raising cruise or the floor, measure the deceleration and delay, and lengthen the approach or widen the tolerance to match.
 
 **Simulator.** `tools/route_sim/route_sim.py` checks these settings without ROS or hardware. It re-implements the Nav2 controller, rotation shim, smoother, collision monitor and goal checker, and compiles the real `motor_loop.hpp` against a simple model of each drive side. The model includes breakaway and its calibration error, drivetrain lag, ICP delay and gyro feedback. It reports peak speed, cruise variation, acceleration and deceleration, distance past each waypoint, final error and settle time. It covers straight legs, short legs, left and right turns, a tight corner, the full return, an obstacle stop and stale localization. Its chassis numbers are assumptions, not measurements.
 
@@ -241,6 +248,14 @@ Start at the lowest speeds. Record each value, the floor surface, and the payloa
 8. **Footprint and LiDAR:** see item 3 of [Supervised hardware acceptance](#supervised-hardware-acceptance).
 
 Then set the calibration, rerun the simulator with the new values, and raise speeds only once the commanded and measured motion agree.
+
+## Record a trial
+
+`tools/record_trial.sh` records a bag for offline tuning, with the parameters the nodes are actually running and the git version. Start it in a second terminal once the launch is up, then run the trial; Ctrl+C stops it. Use `sensors` with drive power off, `route` for waypoint runs and `dock` for docking. `dock` adds the camera images, about 10 MB/s, so keep those trials short. Each trial goes to `~/fridgebot_trials/<time>-<label>/`.
+
+```bash
+tools/record_trial.sh route straight-3m
+```
 
 ## Trace a reversal
 

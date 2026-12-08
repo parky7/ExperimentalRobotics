@@ -21,7 +21,7 @@ from tf2_ros import Buffer, TransformException, TransformListener
 from visualization_msgs.msg import Marker, MarkerArray
 
 from waypoint_navigation.docking import DOCK_ACTION, UNDOCK_ACTION
-from waypoint_navigation.route_guard import LocalizationGate, Pose, SettleDetector
+from waypoint_navigation.route_guard import LocalizationGate, Pose, SettleDetector, passed_waypoint
 
 
 @dataclass(frozen=True)
@@ -49,6 +49,11 @@ class WaypointReturn(Node):
         # The next leg starts once odom → base_link has held still this long, or after settle_timeout.
         self.declare_parameter('settle_time', 0.6)
         self.declare_parameter('settle_timeout', 4.0)
+        # Radius of the RViz discs. Keep it equal to waypoint_position_checker.xy_goal_tolerance in nav2_params.yaml.
+        self.declare_parameter('waypoint_tolerance', 0.20)
+        # A forward leg also ends once the robot crosses the line through its waypoint, square to the leg, no more
+        # than this far to the side. Otherwise the controller turns back and loops around the point. Not for home.
+        self.declare_parameter('pass_corridor', 0.35)
         self._map = None
         self._tf = Buffer(node=self)
         self._tf_listener = TransformListener(self._tf, self)
@@ -64,6 +69,9 @@ class WaypointReturn(Node):
         self._home = None
         self._active = None
         self._active_reverse = False
+        self._leg_start = None  # Robot position when the active goal was sent.
+        self._may_pass = False  # The active leg may end at its finish line.
+        self._passed = False  # The active goal was canceled because the robot drove past its waypoint.
         self._goal_handle = None
         self._turnaround = None
         self._returning = False
@@ -195,7 +203,23 @@ class WaypointReturn(Node):
                 self._hold_route()
             return
         self._record_trace(tf.transform)
+        self._check_passed(tf.transform.translation)
         self._check_settled(now)
+
+    def _check_passed(self, translation):
+        if not self._may_pass or self._passed or self._active is None or self._goal_handle is None:
+            return
+        waypoint = self._active
+        side = passed_waypoint(
+            self._leg_start, (waypoint.x, waypoint.y), (translation.x, translation.y),
+            float(self.get_parameter('pass_corridor').value))
+        if side is None:
+            return
+        self._passed = True
+        self.get_logger().info(
+            f'Drove past ({waypoint.x:.2f}, {waypoint.y:.2f}), {side:.2f} m to the side. '
+            'Counting it as reached instead of turning back.')
+        self._goal_handle.cancel_goal_async()
 
     def _wait_to_settle(self, step):
         self._after_settle = step
@@ -347,6 +371,9 @@ class WaypointReturn(Node):
 
         self._active = waypoint
         self._active_reverse = reverse
+        self._leg_start = (robot.x, robot.y)
+        self._may_pass = not reverse and not (self._returning and not self._pending)  # Home is the last stop.
+        self._passed = False
         leg = 'Return' if self._returning else 'Outbound'
         direction = 'in reverse' if reverse else 'forward'
         self.get_logger().info(f'{leg} goal at ({waypoint.x:.2f}, {waypoint.y:.2f}), driving {direction}.')
@@ -378,7 +405,8 @@ class WaypointReturn(Node):
             self._abort(f'Nav2 result request failed. {error}')
             return
         holding, self._holding = self._holding, False
-        if (
+        passed, self._passed = self._passed, False  # Canceled by _check_passed: the waypoint counts as reached.
+        if not passed and (
             result.status != GoalStatus.STATUS_SUCCEEDED
             or result.result.error_code != NavigateToPose.Result.NONE
         ):
@@ -553,6 +581,9 @@ class WaypointReturn(Node):
         self._reversed_legs.clear()
         self._home = None
         self._active = None
+        self._leg_start = None
+        self._may_pass = False
+        self._passed = False
         self._goal_handle = None
         self._turnaround = None
         self._returning = False
@@ -592,13 +623,16 @@ class WaypointReturn(Node):
             else:
                 stops.append((str(number), waypoint, (0.0, 0.45, 1.0)))
 
+        # Each disc is the arrival zone: the robot counts as there once base_link is inside it.
+        diameter = 2.0 * float(self.get_parameter('waypoint_tolerance').value)
         for index, (label, waypoint, color) in enumerate(stops):
             active = self._active is not None and (waypoint.x, waypoint.y) == (self._active.x, self._active.y)
             disc = self._marker('waypoints', index, waypoint, color)
             disc.type = Marker.CYLINDER
             disc.pose.position.z = 0.10
-            disc.scale.x = disc.scale.y = 0.60 if active else 0.40
+            disc.scale.x = disc.scale.y = diameter
             disc.scale.z = 0.05
+            disc.color.a = 1.0 if active else 0.5
             text = self._marker('labels', index, waypoint, (0.85, 0.0, 0.0))
             text.type = Marker.TEXT_VIEW_FACING
             text.pose.position.y += 0.55  # Beside the disc, toward the top of the RViz view.

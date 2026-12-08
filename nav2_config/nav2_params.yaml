@@ -49,9 +49,9 @@ bt_navigator:
     default_cancel_timeout: 500  # Allow the controller to acknowledge a waypoint stop.
     wait_for_service_timeout: 1000
     action_server_result_timeout: 900.0
-    # Checked once, after the controller has stopped within 0.08 m of the end of the plan. Leave room
+    # Checked once, after the controller has stopped within 0.20 m of the end of the plan. Leave room
     # for the planner tolerance (0.10 m) and localization noise, or a reached waypoint ends the route.
-    goal_reached_tol: 0.20
+    goal_reached_tol: 0.30
     # nav2_bringup substitutes $(find-pkg-share) in this file. The live launch also sets it explicitly.
     default_nav_to_pose_bt_xml: "$(find-pkg-share waypoint_navigation)/behavior_trees/no_recovery.xml"
     navigators: ["navigate_to_pose", "navigate_through_poses"]
@@ -104,7 +104,9 @@ controller_server:
     # just short of the point instead of past it.
     waypoint_position_checker:
       plugin: "nav2_controller::PositionGoalChecker"
-      xy_goal_tolerance: 0.08
+      # Route waypoints. 0.08 m was tighter than the robot tracks: it passed beside points and looped back.
+      # waypoint_return draws this radius in RViz (waypoint_tolerance). Keep goal_reached_tol above it.
+      xy_goal_tolerance: 0.20
     # Both controllers use the same speeds. Keep cruise >= regulated minimum = approach floor >= the
     # motor_interface breakaway_speed, and the approach floor well above the smoother deadband.
     # Simulation-only values until lab staff measure the chassis. See "Speed and stopping" in the README.

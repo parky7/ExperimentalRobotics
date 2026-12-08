@@ -72,6 +72,24 @@ class LocalizationGate:
         self._healthy_since = None
 
 
+def passed_waypoint(start: tuple[float, float], target: tuple[float, float], robot: tuple[float, float],
+                    corridor: float) -> float | None:
+    """Checks whether the robot has driven past target without entering the goal tolerance.
+
+    The finish line runs through target, square to the straight leg from start. Returns the robot's distance to
+    the side of the leg once it is over the line and no more than corridor off it, otherwise None. Turning back for
+    a waypoint already passed loops the robot around it, so the coordinator moves on instead.
+    """
+    leg_x, leg_y = target[0] - start[0], target[1] - start[1]
+    length = hypot(leg_x, leg_y)
+    if length < 1e-6:
+        return None
+    dx, dy = robot[0] - target[0], robot[1] - target[1]
+    along = (dx * leg_x + dy * leg_y) / length
+    side = abs(dx * leg_y - dy * leg_x) / length
+    return side if along >= 0.0 and side <= corridor else None
+
+
 class SettleDetector:
     """Reports when the robot has stopped moving after a goal, so the next leg starts from rest.
 

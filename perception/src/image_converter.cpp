@@ -8,8 +8,11 @@
 #include <iostream>
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <memory>
+#include <stdexcept>
+#include <string>
 #include <vector>
 
 #include <std_msgs/msg/header.hpp>
@@ -23,6 +26,7 @@
 #include <tf2_geometry_msgs/tf2_geometry_msgs.hpp>
 #include <tf2/exceptions.hpp>
 
+#include "box_match.hpp"
 #include "face_fit.hpp"
 
 class ImageConverter : public rclcpp::Node
@@ -49,6 +53,29 @@ private:
   rclcpp::Publisher<visualization_msgs::msg::Marker>::SharedPtr box_pub_;
   rclcpp::Publisher<geometry_msgs::msg::PoseWithCovarianceStamped>::SharedPtr pose_pub_;
   double box_thickness_;
+  perception::BoxModel box_model_;
+  int min_region_pixels_ = 12;
+  std::vector<int64_t> hsv_low_;
+  std::vector<int64_t> hsv_high_;
+
+  // Median depth in m over the middle of a region, away from its edges where depth mixes with the background.
+  double regionDepth(const cv::Mat & mask, const cv::Rect & bounds) const
+  {
+    std::vector<uint16_t> samples;
+    const int top = std::max(bounds.y + bounds.height / 5, 0);
+    const int bottom = std::min({bounds.y + bounds.height * 4 / 5, depth.rows, mask.rows});
+    const int left = std::max(bounds.x + bounds.width * 3 / 20, 0);
+    const int right = std::min({bounds.x + bounds.width * 17 / 20, depth.cols, mask.cols});
+    for (int v = top; v < bottom; ++v) {
+      for (int u = left; u < right; ++u) {
+        const uint16_t d_val = depth.at<uint16_t>(v, u);
+        if (d_val != 0 && mask.at<uchar>(v, u) != 0) {
+          samples.push_back(d_val);
+        }
+      }
+    }
+    return perception::median_depth(samples, 20);
+  }
 
   // Fits the box face to depth points inside the detected outline, in base_link. Uses the middle of the outline
   // to stay clear of the edges, where depth mixes with the background.
@@ -180,6 +207,21 @@ public:
     window_name_ = "Image window";
     cv::namedWindow(window_name_);
     box_thickness_ = this->declare_parameter<double>("box_thickness", 0.08);
+    // The face the robot docks to. Brown regions of another size are ignored.
+    box_model_.width = this->declare_parameter<double>("box_width", box_model_.width);
+    box_model_.height = this->declare_parameter<double>("box_height", box_model_.height);
+    box_model_.tolerance = this->declare_parameter<double>("size_tolerance", box_model_.tolerance);
+    box_model_.min_fill = this->declare_parameter<double>("min_fill", box_model_.min_fill);
+    min_region_pixels_ = this->declare_parameter<int>("min_region_pixels", min_region_pixels_);
+    // OpenCV HSV: hue 0-180, saturation and value 0-255.
+    hsv_low_ = this->declare_parameter<std::vector<int64_t>>("hsv_low", std::vector<int64_t>{0, 35, 15});
+    hsv_high_ = this->declare_parameter<std::vector<int64_t>>("hsv_high", std::vector<int64_t>{25, 255, 95});
+    if (hsv_low_.size() != 3 || hsv_high_.size() != 3) {
+      throw std::invalid_argument("hsv_low and hsv_high need three values: hue, saturation, value");
+    }
+    RCLCPP_INFO(
+      this->get_logger(), "Looking for a %.3f x %.3f m box face (width x height), within %.0f %%",
+      box_model_.width, box_model_.height, box_model_.tolerance * 100.0);
 
     image_sub_ = image_transport::create_subscription(
       this,
@@ -255,7 +297,11 @@ public:
 
     cv::Mat imageHSV, output, denoised;
     cv::cvtColor(cv_ptr->image, imageHSV, cv::COLOR_BGR2HSV);
-    cv::inRange(imageHSV, cv::Scalar(0, 35, 15), cv::Scalar(25, 255, 95), output);
+    cv::inRange(
+      imageHSV,
+      cv::Scalar(static_cast<double>(hsv_low_[0]), static_cast<double>(hsv_low_[1]), static_cast<double>(hsv_low_[2])),
+      cv::Scalar(static_cast<double>(hsv_high_[0]), static_cast<double>(hsv_high_[1]), static_cast<double>(hsv_high_[2])),
+      output);
     
     cv::Mat kernal = cv::getStructuringElement(cv::MORPH_RECT, cv::Size(5,5));
     cv::morphologyEx(output, denoised, cv::MORPH_CLOSE, kernal);
@@ -263,91 +309,95 @@ public:
     std::vector<std::vector<cv::Point>> contours;
     std::vector<cv::Vec4i> hierarchy;
     
-    cv::findContours(denoised.clone(), contours, hierarchy, cv::RETR_TREE, cv::CHAIN_APPROX_NONE);
+    cv::findContours(denoised.clone(), contours, hierarchy, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
 
+    // Choose the brown region whose size at its depth best matches the box. Other brown things and shadows make
+    // many regions, and the largest is often not the box.
     int box_contour = -1;
-    float max_radius = 30.0f;
-    
-    for(size_t i = 0; i < contours.size(); i++){
-      cv::Point2f c;
-      float r;
-      cv::minEnclosingCircle(contours[i], c, r);
-
-      if(r > max_radius){
-        max_radius = r;
-        box_contour = static_cast<int>(i);
+    double best_mismatch = 0.0;
+    double box_depth = 0.0;
+    perception::Region box_region;
+    cv::Mat box_mask;
+    double largest_rejected = 0.0;
+    char rejected_text[160] = "";
+    if (!depth.empty() && fx > 0 && fy > 0) {
+      for (size_t i = 0; i < contours.size(); i++) {
+        const cv::Rect bounds = cv::boundingRect(contours[i]);
+        if (bounds.width < min_region_pixels_ || bounds.height < min_region_pixels_) {
+          continue;
+        }
+        cv::Mat mask = cv::Mat::zeros(denoised.size(), CV_8UC1);
+        cv::drawContours(mask, contours, static_cast<int>(i), cv::Scalar(255), cv::FILLED);
+        const double z = regionDepth(mask, bounds);
+        if (!std::isfinite(z)) {
+          continue;
+        }
+        const perception::Region region = perception::size_region(
+          bounds.x, bounds.y, bounds.width, bounds.height, cv::contourArea(contours[i]), z, fx, fy,
+          denoised.cols, denoised.rows);
+        const double mismatch = perception::box_mismatch(region, box_model_);
+        if (mismatch < 0.0) {
+          cv::rectangle(cv_ptr->image, bounds, cv::Scalar(0, 0, 160), 1);  // Rejected: dark red outline.
+          if (bounds.area() > largest_rejected) {
+            largest_rejected = bounds.area();
+            std::snprintf(
+              rejected_text, sizeof(rejected_text), "%.2f x %.2f m at %.2f m, fill %.2f%s%s",
+              region.width, region.height, z, region.fill, region.width_cut ? ", cut at the side" : "",
+              region.height_cut ? ", cut at the top or bottom" : "");
+          }
+          continue;
+        }
+        if (box_contour < 0 || mismatch < best_mismatch) {
+          box_contour = static_cast<int>(i);
+          best_mismatch = mismatch;
+          box_depth = z;
+          box_region = region;
+          box_mask = mask;
+        }
       }
     }
-    
-    if(box_contour >= 0){
-      cv::RotatedRect box_rect = cv::minAreaRect(contours[box_contour]);
-      cv::Point center(
-        static_cast<int>(std::round(box_rect.center.x)),
-        static_cast<int>(std::round(box_rect.center.y)));
+
+    if (box_contour < 0 && largest_rejected > 0.0) {
+      RCLCPP_INFO_THROTTLE(
+        this->get_logger(), *this->get_clock(), 2000,
+        "No brown region matches the %.3f x %.3f m box. Largest: %s", box_model_.width, box_model_.height,
+        rejected_text);
+    }
+
+    if (box_contour >= 0) {
+      const cv::RotatedRect box_rect = cv::minAreaRect(contours[box_contour]);
+      const cv::Rect bounds = cv::boundingRect(contours[box_contour]);
+      // The middle of the bounding rectangle. Docking needs only its horizontal position, which is always in view.
+      const cv::Point center(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
       cv::Point2f corners[4];
       box_rect.points(corners);
       for(int i = 0; i < 4; i++){
         cv::line(cv_ptr->image, corners[i], corners[(i + 1) % 4], cv::Scalar(255,10,10), 2);
       }
       cv::circle(cv_ptr->image, center, 5, cv::Scalar(0,0,255), cv::FILLED);
-      
-      std::string text = "Center point:(" + std::to_string(center.x) + ", " + std::to_string(center.y) + ")";
-      cv::putText(cv_ptr->image, text, cv::Point(5,15), cv::FONT_HERSHEY_SIMPLEX, 0.4, cv::Scalar(0,255,0), 2);
-      
-      if(!depth.empty() && fx > 0 && fy > 0){
-        double depthSum = 0;
-        int counter = 0;
-        
-        int u = center.x; // column coordinate
-        int v = center.y; // row coordinate
 
-        // Sample a 9x9 neighborhood around the center point
-        for(int i = -4; i <= 4; i++){
-          for(int j = -4; j <= 4; j++){
-            int ni = v + i; // row index
-            int nj = u + j; // column index
+      char size_text[64];
+      std::snprintf(
+        size_text, sizeof(size_text), "Box %.2f x %.2f m at %.2f m", box_region.width, box_region.height, box_depth);
+      cv::putText(cv_ptr->image, size_text, cv::Point(5,15), cv::FONT_HERSHEY_SIMPLEX, 0.4, cv::Scalar(0,255,0), 2);
 
-            // Ensure we are inside the image bounds
-            if(ni >= 0 && ni < depth.rows && nj >= 0 && nj < depth.cols){
-              uint16_t d_val = depth.at<uint16_t>(ni, nj);
-              if(d_val != 0){
-                depthSum += d_val;
-                counter++;
-              }
-            }
-          }
-        }
-        
-        if(counter > 0){
-          double meanDepth = depthSum / 1000 / counter;
-          std::cout << "Depth: " << meanDepth << std::endl;
+      const double X = (center.x - cx) * box_depth / fx;
+      const double Y = (center.y - cy) * box_depth / fy;
+      std::string depth_text = "X: " + std::to_string(X) + " Y: " + std::to_string(Y);
+      cv::putText(cv_ptr->image, depth_text, cv::Point(5, 35), cv::FONT_HERSHEY_SIMPLEX, 0.4, cv::Scalar(255, 255, 0), 2);
 
-          double X = (u - cx) * meanDepth / fx;
-          double Y = (v - cy) * meanDepth / fy;
-
-          
-          std::string depth_text = "X: " + std::to_string(X) + " Y: " + std::to_string(Y);
-          cv::putText(cv_ptr->image, depth_text, cv::Point(5, 35), cv::FONT_HERSHEY_SIMPLEX, 0.4, cv::Scalar(255, 255, 0), 2);
-
-          cv::Mat face_mask = cv::Mat::zeros(denoised.size(), CV_8UC1);
-          cv::drawContours(face_mask, contours, box_contour, cv::Scalar(255), cv::FILLED);
-          const perception::FaceFit face = fitFaceInBase(
-            face_mask, cv::boundingRect(contours[box_contour]), msg->header.frame_id);
-          char face_text[64];
-          if (face.valid) {
-            std::snprintf(face_text, sizeof(face_text), "Face: %.1f deg +/- %.1f",
-              face.yaw * 180.0 / CV_PI, std::sqrt(face.yaw_variance) * 180.0 / CV_PI);
-          } else {
-            std::snprintf(face_text, sizeof(face_text), "Face: no fit");
-          }
-          cv::putText(cv_ptr->image, face_text, cv::Point(5, 55), cv::FONT_HERSHEY_SIMPLEX, 0.4, cv::Scalar(0, 255, 255), 2);
-
-          double angle = box_rect.angle * CV_PI / 180.0;
-          double width = box_rect.size.width * meanDepth / fx;
-          double height = box_rect.size.height * meanDepth / fy;
-          publishObjectInBase(X, Y, meanDepth, angle, width, height, face, msg->header);
-        }
+      const perception::FaceFit face = fitFaceInBase(box_mask, bounds, msg->header.frame_id);
+      char face_text[64];
+      if (face.valid) {
+        std::snprintf(face_text, sizeof(face_text), "Face: %.1f deg +/- %.1f",
+          face.yaw * 180.0 / CV_PI, std::sqrt(face.yaw_variance) * 180.0 / CV_PI);
+      } else {
+        std::snprintf(face_text, sizeof(face_text), "Face: no fit");
       }
+      cv::putText(cv_ptr->image, face_text, cv::Point(5, 55), cv::FONT_HERSHEY_SIMPLEX, 0.4, cv::Scalar(0, 255, 255), 2);
+
+      const double angle = box_rect.angle * CV_PI / 180.0;
+      publishObjectInBase(X, Y, box_depth, angle, box_region.width, box_region.height, face, msg->header);
     }
 
     cv::imshow(window_name_, imageHSV);

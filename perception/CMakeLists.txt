@@ -52,6 +52,8 @@ if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
   ament_add_gtest(face_fit_test test/face_fit_test.cpp)
   target_include_directories(face_fit_test PRIVATE src)
+  ament_add_gtest(box_match_test test/box_match_test.cpp)
+  target_include_directories(box_match_test PRIVATE src)
 endif()
 
 ament_package()
