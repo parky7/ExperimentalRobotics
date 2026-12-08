@@ -76,6 +76,44 @@ TEST_F(MotorLoopTest, NonFiniteCommandsStopImmediately)
   EXPECT_TRUE(stopped());
 }
 
+// reverse_drive makes the other end the front: base_link turned by 180°. Its speed reverses, its yaw rate does not,
+// so each command must match the normal loop given the opposite speed and the same turn.
+TEST_F(MotorLoopTest, ReverseDriveSwapsTheFrontButKeepsTheTurnDirection)
+{
+  LoopSettings reversed_settings = settings;
+  reversed_settings.reverse_drive = true;
+  std::vector<WheelCounts> reversed_written;
+  MotorLoop reversed(calibration, reversed_settings,
+                     [&](int left, int right) {reversed_written.push_back({left, right});});
+  // Speed, turn rate, gyro.
+  const double commands[][3] = {
+    {0.08, 0.0, 0.0}, {0.08, 0.1, 0.06}, {0.0, 0.25, 0.2}, {-0.06, -0.1, -0.05}, {0.0, -0.25, -0.2}, {0.0, 0.0, 0.0},
+  };
+  for (const auto & c : commands) {
+    for (int i = 0; i < 20; ++i) {
+      now += 0.05;
+      loop.imu(c[2], now);
+      reversed.imu(c[2], now);
+      loop.command(-c[0], c[1], now);
+      reversed.command(c[0], c[1], now);
+      loop.tick(now);
+      reversed.tick(now);
+    }
+    ASSERT_EQ(written.size(), reversed_written.size());
+    EXPECT_EQ(last().left, reversed_written.back().left) << c[0] << ", " << c[1];
+    EXPECT_EQ(last().right, reversed_written.back().right) << c[0] << ", " << c[1];
+    if (c[0] > 0.0) {  // Forward runs both motors backward.
+      EXPECT_LT(reversed_written.back().left, 0);
+      EXPECT_LT(reversed_written.back().right, 0);
+    }
+    if (c[0] == 0.0 && c[1] > 0.0) {  // A left turn in place is still a left turn.
+      EXPECT_LT(reversed_written.back().left, 0);
+      EXPECT_GT(reversed_written.back().right, 0);
+    }
+  }
+  EXPECT_FALSE(reversed.feedback_faulted());
+}
+
 // The outer side spins fast while turning in place. Driving straight after it would let that side coast on and
 // push the robot forward, so both sides stop first: until the gyro settles, for at most turn_handoff.
 TEST_F(MotorLoopTest, StopsTheTurnBeforeDriving)

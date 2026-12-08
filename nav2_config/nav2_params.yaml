@@ -422,6 +422,11 @@ motor_interface:
     # turn and pushes the robot forward.
     turn_handoff: 0.4
     settled_yaw_rate: 0.05
+    # Nav2 drives toward base_link +X, which must be the RealSense end (camera_mount assumes it). Set true if a
+    # forward command drives the other end first. Then set velodyne_yaw from the LiDAR check, not to compensate.
+    # The left_ and right_ values above stay with the serial channels (L = M1, R = M2), whatever end leads.
+    # See "Check which end is the front" in src/waypoint_navigation/README.md.
+    reverse_drive: false
 
 # Docks to the brown box with the RealSense. See "Dock to the box" in src/waypoint_navigation/README.md.
 # waypoint_navigation/docking.py lists every parameter. These are read at the start of each dock.
