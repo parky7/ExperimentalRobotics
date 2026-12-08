@@ -389,6 +389,22 @@ motor_interface:
     left_turn_scale: 1.0
     right_turn_scale: 1.0
 
+# Docks to the brown box with the RealSense. See "Dock to the box" in src/waypoint_navigation/README.md.
+# waypoint_navigation/docking.py lists every parameter. These are read at the start of each dock.
+box_docker:
+  ros__parameters:
+    # base_link stops front_offset + standoff from the box face. Measure front_offset on the chassis.
+    front_offset: 0.25  # m, base_link to the front of the chassis.
+    standoff: 0.08      # m, about 3 in between the chassis and the box.
+    # Stop and re-measure the box at these distances from base_link to the face. At the last one the whole width of
+    # the box must still show in the perception window. The rest of the way is driven on ICP odometry alone.
+    checkpoints: [0.9, 0.6]
+    approach_speed: 0.15   # m/s to the checkpoints. Keep both above the motors' breakaway speed.
+    final_speed: 0.12      # m/s for the blind leg.
+    final_tolerance: 0.03  # m. The robot corrects up to twice when it stops further off than this.
+    stop_lead: 0.02        # m. Raise it if the robot coasts past the goal, lower it if it stops short.
+    undock_distance: 0.6   # m to back straight out before the return. Clear the frame's floor legs.
+
 docking_server:
   ros__parameters:
     controller_frequency: 50.0
@@ -430,7 +446,7 @@ docking_server:
     #   pose: [0.0, 0.0, 0.0]
 
     controller:
-      k_phi: 3.0
+      k_phi: 2.0
       k_delta: 2.0
       v_linear_min: 0.15
       v_linear_max: 0.15

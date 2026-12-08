@@ -55,6 +55,26 @@ Visualization Manager:
         Reliability Policy: Reliable
         Value: /waypoint_return/trace
       Value: true
+    - Class: rviz_default_plugins/MarkerArray
+      Name: Dock Approach
+      Enabled: true
+      Topic:
+        Depth: 1
+        Durability Policy: Transient Local
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /box_docker/markers
+      Value: true
+    - Class: rviz_default_plugins/Marker
+      Name: Detected Box
+      Enabled: true
+      Topic:
+        Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /object_box
+      Value: true
     - Class: rviz_default_plugins/Map
       Name: Global Costmap
       Enabled: false

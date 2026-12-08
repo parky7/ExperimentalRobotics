@@ -36,6 +36,7 @@ def generate_launch_description():
     start_motor = LaunchConfiguration('start_motor')
     timing_trial = LaunchConfiguration('timing_trial')
     reverse_return = LaunchConfiguration('reverse_return')
+    dock_at_turnaround = LaunchConfiguration('dock_at_turnaround')
     mapping = GroupAction(
         condition=IfCondition(LaunchConfiguration('start_mapping')),
         actions=[
@@ -221,10 +222,16 @@ def generate_launch_description():
             'motor_log_level', default_value='info',
             description='Set to debug to log wheel commands written to the Arduino serial port.',
         ),
+        DeclareLaunchArgument(
+            'dock_at_turnaround', default_value='false',
+            description='Dock to the brown box at the turnaround point, then back out and return. '
+                        'Needs the image_converter perception node.',
+        ),
         LogInfo(msg=[
             'Arduino interface requested (start_motor): ', start_motor,
             ', timing trial: ', timing_trial,
             ', reverse return: ', reverse_return,
+            ', dock at turnaround: ', dock_at_turnaround,
         ]),
         mapping,
         GroupAction(actions=[
@@ -251,8 +258,14 @@ def generate_launch_description():
                     ),
                     value_type=str,
                 ),
+                'dock_at_turnaround': ParameterValue(dock_at_turnaround, value_type=bool),
             }],
             on_exit=Shutdown(reason='The waypoint return node exited.'),
+        ),
+        Node(
+            # Idle until it receives a dock or undock goal. Reads the box_docker section of the params file.
+            package='waypoint_navigation', executable='box_docker', output='screen',
+            parameters=[LaunchConfiguration('params_file'), {'use_sim_time': use_sim_time}],
         ),
         Node(
             package='rviz2', executable='rviz2', condition=IfCondition(LaunchConfiguration('rviz')),

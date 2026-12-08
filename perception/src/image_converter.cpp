@@ -8,17 +8,22 @@
 #include <iostream>
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <memory>
+#include <vector>
 
 #include <std_msgs/msg/header.hpp>
 #include <geometry_msgs/msg/point_stamped.hpp>
 #include <geometry_msgs/msg/pose_stamped.hpp>
+#include <geometry_msgs/msg/pose_with_covariance_stamped.hpp>
 #include <visualization_msgs/msg/marker.hpp>
 
 #include <tf2_ros/buffer.hpp>
 #include <tf2_ros/transform_listener.hpp>
 #include <tf2_geometry_msgs/tf2_geometry_msgs.hpp>
 #include <tf2/exceptions.hpp>
+
+#include "face_fit.hpp"
 
 class ImageConverter : public rclcpp::Node
 {
@@ -42,7 +47,43 @@ private:
     geometry_msgs::msg::PointStamped
   >::SharedPtr object_pub_;
   rclcpp::Publisher<visualization_msgs::msg::Marker>::SharedPtr box_pub_;
+  rclcpp::Publisher<geometry_msgs::msg::PoseWithCovarianceStamped>::SharedPtr pose_pub_;
   double box_thickness_;
+
+  // Fits the box face to depth points inside the detected outline, in base_link. Uses the middle of the outline
+  // to stay clear of the edges, where depth mixes with the background.
+  perception::FaceFit fitFaceInBase(
+    const cv::Mat & face_mask, const cv::Rect & bounds, const std::string & camera_frame)
+  {
+    geometry_msgs::msg::TransformStamped camera_to_base;
+    try {
+      camera_to_base = tf_buffer_->lookupTransform("base_link", camera_frame, tf2::TimePointZero);
+    } catch (const tf2::TransformException &) {
+      return perception::FaceFit{};
+    }
+    tf2::Transform transform;
+    tf2::fromMsg(camera_to_base.transform, transform);
+
+    std::vector<perception::FacePoint> points;
+    const int top = bounds.y + bounds.height / 5;
+    const int bottom = bounds.y + bounds.height * 4 / 5;
+    const int left = bounds.x + bounds.width * 3 / 20;
+    const int right = bounds.x + bounds.width * 17 / 20;
+    const int rows = std::min({bottom, depth.rows, face_mask.rows});
+    const int cols = std::min({right, depth.cols, face_mask.cols});
+    for (int v = std::max(top, 0); v < rows; v += 2) {
+      for (int u = std::max(left, 0); u < cols; u += 2) {
+        const uint16_t d_val = depth.at<uint16_t>(v, u);
+        if (d_val == 0 || face_mask.at<uchar>(v, u) == 0) {
+          continue;
+        }
+        const double z = d_val / 1000.0;
+        const tf2::Vector3 point = transform * tf2::Vector3((u - cx) * z / fx, (v - cy) * z / fy, z);
+        points.push_back({point.x(), point.y()});
+      }
+    }
+    return perception::fitFace(points);
+  }
 
   void publishObjectInBase(
     double X,
@@ -51,6 +92,7 @@ private:
     double angle,
     double width,
     double height,
+    const perception::FaceFit &face,
     const std_msgs::msg::Header &image_header)
   {
     geometry_msgs::msg::PointStamped camera_point;
@@ -71,6 +113,18 @@ private:
       );
 
       object_pub_->publish(robot_point);
+
+      // Face centre with the heading that points straight into the face, for docking. Without a face fit, point
+      // along the line of sight and give the yaw a huge variance so box_docker ignores it.
+      geometry_msgs::msg::PoseWithCovarianceStamped face_pose;
+      face_pose.header = robot_point.header;
+      face_pose.pose.pose.position = robot_point.point;
+      tf2::Quaternion heading;
+      heading.setRPY(
+        0.0, 0.0, face.valid ? face.yaw : std::atan2(robot_point.point.y, robot_point.point.x));
+      face_pose.pose.pose.orientation = tf2::toMsg(heading);
+      face_pose.pose.covariance[35] = face.valid ? face.yaw_variance : 1e6;
+      pose_pub_->publish(face_pose);
 
       geometry_msgs::msg::PoseStamped camera_pose;
       camera_pose.header = image_header;
@@ -157,6 +211,8 @@ public:
       >("/object_position", 10);
       box_pub_ = this->create_publisher<visualization_msgs::msg::Marker>(
         "/object_box", 10);
+      pose_pub_ = this->create_publisher<geometry_msgs::msg::PoseWithCovarianceStamped>(
+        "/object_pose", 10);
   }
 
   ~ImageConverter()
@@ -273,10 +329,23 @@ public:
           std::string depth_text = "X: " + std::to_string(X) + " Y: " + std::to_string(Y);
           cv::putText(cv_ptr->image, depth_text, cv::Point(5, 35), cv::FONT_HERSHEY_SIMPLEX, 0.4, cv::Scalar(255, 255, 0), 2);
 
+          cv::Mat face_mask = cv::Mat::zeros(denoised.size(), CV_8UC1);
+          cv::drawContours(face_mask, contours, box_contour, cv::Scalar(255), cv::FILLED);
+          const perception::FaceFit face = fitFaceInBase(
+            face_mask, cv::boundingRect(contours[box_contour]), msg->header.frame_id);
+          char face_text[64];
+          if (face.valid) {
+            std::snprintf(face_text, sizeof(face_text), "Face: %.1f deg +/- %.1f",
+              face.yaw * 180.0 / CV_PI, std::sqrt(face.yaw_variance) * 180.0 / CV_PI);
+          } else {
+            std::snprintf(face_text, sizeof(face_text), "Face: no fit");
+          }
+          cv::putText(cv_ptr->image, face_text, cv::Point(5, 55), cv::FONT_HERSHEY_SIMPLEX, 0.4, cv::Scalar(0, 255, 255), 2);
+
           double angle = box_rect.angle * CV_PI / 180.0;
           double width = box_rect.size.width * meanDepth / fx;
           double height = box_rect.size.height * meanDepth / fy;
-          publishObjectInBase(X, Y, meanDepth, angle, width, height, msg->header);
+          publishObjectInBase(X, Y, meanDepth, angle, width, height, face, msg->header);
         }
       }
     }
