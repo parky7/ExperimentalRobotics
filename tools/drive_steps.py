@@ -156,7 +156,7 @@ def main():
         now = node.get_clock().now().nanoseconds / 1e9
         odom = state['odom']
         speed = distance = None
-        if odom is not None and now - odom[0] < 0.5:
+        if odom is not None and now - odom[0] < 1.0:  # ICP gaps of 0.65 s were seen on 2026-12-08.
             if not history or history[-1] != odom:
                 history.append(odom)
             while len(history) > 2 and history[-1][0] - history[0][0] > 0.5:
@@ -173,6 +173,16 @@ def main():
             log.info(f'{plan.phase:8s} command {command:.3f} m/s ({command * 1000 + 1:.0f} counts), '
                      f'speed {speed if speed is not None else float("nan"):.3f} m/s')
 
+    # Start only once odometry is arriving, or the first tick would see none and stop as stale.
+    deadline = node.get_clock().now().nanoseconds / 1e9 + 10.0
+    while rclpy.ok() and state['odom'] is None and node.get_clock().now().nanoseconds / 1e9 < deadline:
+        rclpy.spin_once(node, timeout_sec=0.1)
+    if state['odom'] is None:
+        log.error('No /icp_odom within 10 s. Is the mapping stack running? Nothing was sent.')
+        node.destroy_node()
+        rclpy.try_shutdown()
+        return 1
+    log.info('Odometry is arriving. Starting.')
     node.create_timer(0.1, tick)
     try:
         while rclpy.ok() and plan.phase != 'done':
