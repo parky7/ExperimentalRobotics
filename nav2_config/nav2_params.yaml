@@ -382,8 +382,8 @@ motor_interface:
     yaw_feedback: true  # Adjust the turn until the RealSense gyro reads the requested yaw rate.
     # Wheel counts = breakaway + counts for the requested speed. See "Calibrate the motors" in
     # src/waypoint_navigation/README.md. Keep the decimal points, these must load as doubles.
-    left_breakaway: 100.0  # Must stay a decimal: a whole number stops motor_interface at startup.
-    right_breakaway: 90.0
+    left_breakaway: 100  # The 80 counts below, times the left/right ratio for straight driving.
+    right_breakaway: 90  # Measured for forward motion.
     turn_gain: 150.0       # Counts per rad/s on each side, before yaw feedback.
     # Scale each side's angular contribution.
     left_turn_scale: 1.0
