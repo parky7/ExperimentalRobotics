@@ -23,7 +23,7 @@ struct WheelCounts
 };
 
 constexpr double max_wheel_command = 300.0;
-constexpr double min_linear = 0.02;   // m/s. Slower requests count as turning in place.
+constexpr double min_linear = 0.01;   // m/s. Slower requests count as turning in place.
 constexpr double min_angular = 0.02;  // rad/s
 
 // Both sides are always driven. They push in the direction of travel while driving, and in opposite
@@ -33,8 +33,8 @@ inline WheelCounts mix_wheels(
     double linear, double angular, double yaw_trim, const WheelCalibration & calibration)
 {
     // The left motor needs more counts than the right to drive straight.
-    constexpr double left_counts_per_mps = 118.0;
-    constexpr double right_counts_per_mps = 100.0;
+    constexpr double left_counts_per_mps = 90;
+    constexpr double right_counts_per_mps = 70;
     const bool driving = std::abs(linear) >= min_linear;
     if (!driving && std::abs(angular) < min_angular) return {0, 0};
 
