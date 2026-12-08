@@ -55,6 +55,7 @@ private:
   double box_thickness_;
   perception::BoxModel box_model_;
   int min_region_pixels_ = 12;
+  double depth_gate_ = 0.15;
   std::vector<int64_t> hsv_low_;
   std::vector<int64_t> hsv_high_;
 
@@ -75,6 +76,45 @@ private:
       }
     }
     return perception::median_depth(samples, 20);
+  }
+
+  // Cuts a region down to the pixels within depth_gate_ of its depth z and keeps the largest piece. Updates the
+  // mask, bounds, outline and depth. False when nothing is left.
+  bool gateByDepth(cv::Mat & mask, cv::Rect & bounds, std::vector<cv::Point> & outline, double & z) const
+  {
+    cv::Mat near = cv::Mat::zeros(mask.size(), CV_8UC1);
+    const int bottom = std::min({bounds.y + bounds.height, depth.rows, mask.rows});
+    const int right = std::min({bounds.x + bounds.width, depth.cols, mask.cols});
+    for (int v = std::max(bounds.y, 0); v < bottom; ++v) {
+      for (int u = std::max(bounds.x, 0); u < right; ++u) {
+        const uint16_t d_val = depth.at<uint16_t>(v, u);
+        if (d_val != 0 && mask.at<uchar>(v, u) != 0 && std::abs(d_val / 1000.0 - z) <= depth_gate_) {
+          near.at<uchar>(v, u) = 255;
+        }
+      }
+    }
+    // Break the thin links left between the box and what touched it.
+    cv::morphologyEx(near, near, cv::MORPH_OPEN, cv::getStructuringElement(cv::MORPH_RECT, cv::Size(3, 3)));
+    std::vector<std::vector<cv::Point>> pieces;
+    cv::findContours(near, pieces, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
+    if (pieces.empty()) {
+      return false;
+    }
+    std::size_t largest = 0;
+    for (std::size_t k = 1; k < pieces.size(); ++k) {
+      if (cv::contourArea(pieces[k]) > cv::contourArea(pieces[largest])) {
+        largest = k;
+      }
+    }
+    outline = pieces[largest];
+    bounds = cv::boundingRect(outline);
+    mask = cv::Mat::zeros(mask.size(), CV_8UC1);
+    cv::drawContours(mask, pieces, static_cast<int>(largest), cv::Scalar(255), cv::FILLED);
+    const double gated = regionDepth(mask, bounds);
+    if (std::isfinite(gated)) {
+      z = gated;
+    }
+    return bounds.width > 0 && bounds.height > 0;
   }
 
   // Fits the box face to depth points inside the detected outline, in base_link. Uses the middle of the outline
@@ -213,6 +253,9 @@ public:
     box_model_.tolerance = this->declare_parameter<double>("size_tolerance", box_model_.tolerance);
     box_model_.min_fill = this->declare_parameter<double>("min_fill", box_model_.min_fill);
     min_region_pixels_ = this->declare_parameter<int>("min_region_pixels", min_region_pixels_);
+    // Keep only pixels within this many m of a region's depth, so the box splits from brown things behind or
+    // below it, such as a person holding it. 0 turns it off.
+    depth_gate_ = this->declare_parameter<double>("depth_gate", depth_gate_);
     // OpenCV HSV: hue 0-180, saturation and value 0-255.
     hsv_low_ = this->declare_parameter<std::vector<int64_t>>("hsv_low", std::vector<int64_t>{0, 35, 15});
     hsv_high_ = this->declare_parameter<std::vector<int64_t>>("hsv_high", std::vector<int64_t>{25, 255, 95});
@@ -314,6 +357,8 @@ public:
     // Choose the brown region whose size at its depth best matches the box. Other brown things and shadows make
     // many regions, and the largest is often not the box.
     int box_contour = -1;
+    std::vector<cv::Point> box_outline;
+    cv::Rect box_bounds;
     double best_mismatch = 0.0;
     double box_depth = 0.0;
     perception::Region box_region;
@@ -322,18 +367,22 @@ public:
     char rejected_text[160] = "";
     if (!depth.empty() && fx > 0 && fy > 0) {
       for (size_t i = 0; i < contours.size(); i++) {
-        const cv::Rect bounds = cv::boundingRect(contours[i]);
+        cv::Rect bounds = cv::boundingRect(contours[i]);
         if (bounds.width < min_region_pixels_ || bounds.height < min_region_pixels_) {
           continue;
         }
         cv::Mat mask = cv::Mat::zeros(denoised.size(), CV_8UC1);
         cv::drawContours(mask, contours, static_cast<int>(i), cv::Scalar(255), cv::FILLED);
-        const double z = regionDepth(mask, bounds);
+        double z = regionDepth(mask, bounds);
         if (!std::isfinite(z)) {
           continue;
         }
+        std::vector<cv::Point> outline = contours[i];
+        if (depth_gate_ > 0.0 && !gateByDepth(mask, bounds, outline, z)) {
+          continue;
+        }
         const perception::Region region = perception::size_region(
-          bounds.x, bounds.y, bounds.width, bounds.height, cv::contourArea(contours[i]), z, fx, fy,
+          bounds.x, bounds.y, bounds.width, bounds.height, cv::contourArea(outline), z, fx, fy,
           denoised.cols, denoised.rows);
         const double mismatch = perception::box_mismatch(region, box_model_);
         if (mismatch < 0.0) {
@@ -349,6 +398,8 @@ public:
         }
         if (box_contour < 0 || mismatch < best_mismatch) {
           box_contour = static_cast<int>(i);
+          box_outline = outline;
+          box_bounds = bounds;
           best_mismatch = mismatch;
           box_depth = z;
           box_region = region;
@@ -365,8 +416,8 @@ public:
     }
 
     if (box_contour >= 0) {
-      const cv::RotatedRect box_rect = cv::minAreaRect(contours[box_contour]);
-      const cv::Rect bounds = cv::boundingRect(contours[box_contour]);
+      const cv::RotatedRect box_rect = cv::minAreaRect(box_outline);
+      const cv::Rect bounds = box_bounds;
       // The middle of the bounding rectangle. Docking needs only its horizontal position, which is always in view.
       const cv::Point center(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
       cv::Point2f corners[4];

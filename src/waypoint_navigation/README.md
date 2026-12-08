@@ -141,6 +141,8 @@ The detector only accepts a brown region whose size, measured at its depth, matc
 - `box_width`, `box_height`: the face the robot docks to. Swap them if it docks to the 33 cm side.
 - `size_tolerance` (0.25): the largest relative error in either dimension. A face seen at an angle measures wider, because a side of the box shows too.
 - `min_fill` (0.6): the share of its bounding rectangle a region must fill. A box face is solid; most noise is ragged.
+- `depth_gate` (0.15 m): each region keeps only pixels within this distance of its own depth, so the box splits from dark things behind or below it. In the 2026-12-08 box-views bag this raised detection from 8 % to 100 % of frames at 2 m and from 59 % to 100 % at 1.5 m, with no detections when the box was out of view. 0 turns it off.
+- The colour range only covers the dark brown inside the yellow border, which measured 0.37–0.38 × 0.28–0.29 m on the test panel. That is within the 25 % tolerance of 0.415 × 0.33 m.
 - `hsv_low` ([0, 35, 15]), `hsv_high` ([25, 255, 95]): the brown colour range as OpenCV hue (0–180), saturation and value.
 
 Set the `box_docker` section of `nav2_config/nav2_params.yaml`, then restart the launch:
@@ -235,6 +237,25 @@ Powered runs are for the lab instructor or qualified lab staff, after the checks
 # Ctrl+C stops publishing. The smoother ramps to zero 1 s later (velocity_timeout).
 ros2 topic pub -r 10 /cmd_vel_nav geometry_msgs/msg/Twist '{linear: {x: 0.05}}'
 ```
+
+#### Breakaway and rolling counts with `drive_steps`
+
+The 2026-12-08 floor trials drove at 0.5–0.7 m/s for 0.05–0.08 m/s commands: the 100/90-count breakaway is far above what this floor needs. Measure it before any other powered test. Start the stack with the motor node off, then run the motor node yourself in calibration mode, where each command becomes 1000 × speed counts on both sides:
+
+```bash
+ros2 launch waypoint_navigation live_slam_navigation.launch.py \
+  params_file:="$PWD/nav2_config/nav2_params.yaml" start_motor:=false
+# Second terminal:
+ros2 run motor_interface arduino_interface --ros-args \
+  --params-file nav2_config/nav2_params.yaml --params-file nav2_config/drive_calibration.yaml \
+  -r cmd_vel:=/waypoint_navigation/cmd_vel
+# Third terminal:
+tools/record_trial.sh route drive-steps
+# Fourth terminal, with 3 m clear ahead and the physical stop in hand:
+python3 tools/drive_steps.py
+```
+
+`drive_steps.py` refuses to run unless the motor node is in calibration mode. It starts at 21 counts and adds 5 every 3 s until `/icp_odom` shows the robot rolling, holds that for 3 s to measure the speed, then steps down until it stops. It sends zero and prints a table when done, after 2 m, after 120 s, when odometry goes stale, or on Ctrl+C. Repeat with `--reverse`. Then stop the calibration-mode motor node; never navigate with it.
 
 Start at the lowest speeds. Record each value, the floor surface, and the payload:
 

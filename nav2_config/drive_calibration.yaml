@@ -1,0 +1,10 @@
+# Calibration mode for tools/drive_steps.py only. Never for navigation.
+# Loaded after nav2_params.yaml, so the motor node writes about 1000 x the commanded speed as wheel counts on both
+# sides: 0.030 m/s on /cmd_vel_nav becomes 31 counts. That makes each command step a known count step.
+motor_interface:
+  ros__parameters:
+    left_breakaway: 1.0
+    right_breakaway: 1.0
+    left_counts_per_mps: 1000.0
+    right_counts_per_mps: 1000.0
+    yaw_feedback: false  # Equal counts on both sides, so any drift shows the left/right imbalance.
