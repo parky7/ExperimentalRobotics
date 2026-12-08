@@ -21,6 +21,7 @@ from tf2_ros import Buffer, TransformException, TransformListener
 from visualization_msgs.msg import Marker, MarkerArray
 
 from waypoint_navigation.docking import DOCK_ACTION, UNDOCK_ACTION
+from waypoint_navigation.route_guard import LocalizationGate, Pose, SettleDetector
 
 
 @dataclass(frozen=True)
@@ -45,6 +46,9 @@ class WaypointReturn(Node):
         self.declare_parameter('reverse_return_tree', '')
         self.declare_parameter('dock_at_turnaround', False)
         self.declare_parameter('dock_dwell', 3.0)  # Seconds to stay docked before backing out.
+        # The next leg starts once odom → base_link has held still this long, or after settle_timeout.
+        self.declare_parameter('settle_time', 0.6)
+        self.declare_parameter('settle_timeout', 4.0)
         self._map = None
         self._tf = Buffer(node=self)
         self._tf_listener = TransformListener(self._tf, self)
@@ -64,9 +68,13 @@ class WaypointReturn(Node):
         self._turnaround = None
         self._returning = False
         self._cancel_requested = False
-        self._holding = False  # Stopping the active goal, to resume it when localization returns.
-        self._tf_ready = False
-        self._healthy_since = None
+        self._holding = False  # Stopping the active goal after a localization loss.
+        self._gate = LocalizationGate()
+        self._settle = SettleDetector(
+            still_time=float(self.get_parameter('settle_time').value),
+            max_wait=float(self.get_parameter('settle_timeout').value),
+        )
+        self._after_settle = None  # What to do once the robot is at rest after a goal.
         self._reset_future = None
         self._resume_after = None
 
@@ -82,6 +90,7 @@ class WaypointReturn(Node):
         self.create_subscription(PointStamped, '/clicked_point', self._on_waypoint, 10)
         self.create_subscription(PointStamped, '/turnaround_point', self._on_turnaround, 10)
         self.create_service(Trigger, '~/cancel', self._cancel_mission)
+        self.create_service(Trigger, '~/resume', self._resume_route)
         self.create_timer(0.2, self._watch_tf)
         if self.get_parameter('enable_icp_recovery').value:
             self._reset_icp = self.create_client(ResetPose, '/rtabmap/icp_odometry/reset_odom_to_pose')
@@ -98,8 +107,11 @@ class WaypointReturn(Node):
         self._queue_click(msg, turnaround=True)
 
     def _queue_click(self, msg, *, turnaround):
-        if not self._tf_ready:
+        if not self._gate.healthy:
             self.get_logger().warning('Wait for fresh map → odom → base_link transforms before selecting a route.')
+            return
+        if self._gate.awaiting_confirmation:
+            self.get_logger().warning('Resume or cancel the interrupted route before adding points.')
             return
         if self._turnaround is not None or self._cancel_requested:
             self.get_logger().warning('Wait for the current mission to finish before adding points.')
@@ -150,39 +162,71 @@ class WaypointReturn(Node):
         yaw = yaw_from_quaternion(tf.transform.rotation)
         return Waypoint(translation.x, translation.y, yaw)
 
+    def _route_active(self):
+        return self._home is not None or bool(self._pending) or self._active is not None
+
     def _watch_tf(self):
         if self._reset_future is not None:
             return
+        now = self.get_clock().now()
+        tf, stamp, error = None, None, None
         try:
             tf, stamp = self._fresh_transform('map', 'base_link')
             if self._resume_after is not None and stamp <= self._resume_after:
                 raise ValueError('Waiting for odometry published after the ICP reset.')
-        except (TransformException, ValueError) as error:
-            if self._tf_ready:
-                self.get_logger().error(f'Localization lost. {error} Stopping until it recovers.')
-            self._tf_ready = False
-            self._healthy_since = None
+        except (TransformException, ValueError) as caught:
+            tf, stamp, error = None, None, caught
+
+        event = self._gate.update(
+            now.nanoseconds / 1e9, None if stamp is None else stamp.nanoseconds / 1e9, self._route_active())
+        if event == 'lost':
+            self.get_logger().error(f'Localization lost. {error} Stopping.')
+        elif event == 'recovered':
+            self._resume_after = None
+            self.get_logger().warning(
+                'Localization recovered, but the route stays stopped. Check the robot and the map, then call '
+                '/waypoint_return/resume to continue or /waypoint_return/cancel to clear the route.')
+        elif event == 'ready':
+            self._resume_after = None
+            self.get_logger().info('Localization is ready. Select a new waypoint in RViz.')
+
+        if not self._gate.healthy:
             if self._active is not None:
                 self._hold_route()
             return
+        self._record_trace(tf.transform)
+        self._check_settled(now)
 
-        now = self.get_clock().now()
-        if self._healthy_since is None:
-            self._healthy_since = now
-        if (
-            not self._tf_ready and stamp > self._healthy_since and
-            (now - self._healthy_since).nanoseconds >= 1_000_000_000
-        ):
-            self._tf_ready = True
-            self._resume_after = None
-            if self._pending:
-                self.get_logger().warning('Localization is ready. Resuming the route.')
-                self._send_next_goal()
-                self._publish_markers()
-            else:
-                self.get_logger().info('Localization is ready. Select a new waypoint in RViz.')
-        if self._tf_ready:
-            self._record_trace(tf.transform)
+    def _wait_to_settle(self, step):
+        self._after_settle = step
+        self._settle.start(self.get_clock().now().nanoseconds / 1e9)
+
+    def _check_settled(self, now):
+        if not self._settle.active:
+            return
+        try:
+            tf, _ = self._fresh_transform('odom', 'base_link')
+            translation = tf.transform.translation
+            pose = Pose(translation.x, translation.y, yaw_from_quaternion(tf.transform.rotation))
+        except (TransformException, ValueError):
+            pose = None
+        result = self._settle.update(now.nanoseconds / 1e9, pose)
+        if result is None:
+            return
+        if result == 'timeout':
+            self.get_logger().warning(
+                f'The robot was still moving {self._settle.max_wait:.0f} s after the goal. Continuing.')
+        step, self._after_settle = self._after_settle, None
+        if step is not None:
+            step()
+
+    def _resume_route(self, _request, response):
+        response.success, response.message = self._gate.confirm()
+        if response.success and self._route_active():
+            self.get_logger().warning(f'Operator confirmed. {response.message}')
+            self._send_next_goal()
+            self._publish_markers()
+        return response
 
     def _record_trace(self, transform):
         x, y = transform.translation.x, transform.translation.y
@@ -209,7 +253,7 @@ class WaypointReturn(Node):
 
     def _recover_icp(self, msg):
         # This topic is only for an operator-supplied pose after securing the robot.
-        if self._tf_ready or self._active is not None or self._reset_future is not None:
+        if self._gate.healthy or self._active is not None or self._reset_future is not None:
             self.get_logger().warning('ICP recovery requires a TF fault and an idle waypoint coordinator.')
             return
         now = self.get_clock().now()
@@ -239,7 +283,7 @@ class WaypointReturn(Node):
         seed = do_transform_pose(pose, map_to_odom)
         request = ResetPose.Request(x=seed.position.x, y=seed.position.y, yaw=yaw_from_quaternion(seed.orientation))
         self._reset()
-        self._healthy_since = None
+        self._gate.restart()
         self._resume_after = now
         self._reset_future = self._reset_icp.call_async(request)
         self._reset_future.add_done_callback(self._on_icp_reset)
@@ -253,10 +297,10 @@ class WaypointReturn(Node):
             self.get_logger().error(f'ICP reset failed. {error}')
 
     def _send_next_goal(self):
-        if self._active is not None or not self._pending or not self._tf_ready:
-            return  # _watch_tf sends the goal when localization is ready.
-        if self._docking is not None:
-            return  # The return starts after the robot backs away from the box.
+        if self._active is not None or not self._pending or not self._gate.may_move:
+            return  # Sent again after an operator resumes the route.
+        if self._docking is not None or self._settle.active:
+            return  # The return starts after the robot backs away from the box and stops.
 
         waypoint = self._pending.popleft()
         if not self._nav.server_is_ready():
@@ -338,7 +382,7 @@ class WaypointReturn(Node):
             result.status != GoalStatus.STATUS_SUCCEEDED
             or result.result.error_code != NavigateToPose.Result.NONE
         ):
-            if holding or not self._tf_ready:
+            if holding or not self._gate.healthy:
                 self._pending.appendleft(self._active)
                 self._active = None
                 self._goal_handle = None
@@ -354,6 +398,7 @@ class WaypointReturn(Node):
         waypoint = self._active
         self._active = None
         self._goal_handle = None
+        next_step = self._send_next_goal
         if self._returning:
             if not self._pending:
                 self._publish_markers()
@@ -366,17 +411,18 @@ class WaypointReturn(Node):
                 self._returning = True
                 self._queue_return()
                 if self.get_parameter('dock_at_turnaround').value:
-                    self._start_docking()
+                    next_step = self._start_docking
                 else:
                     self.get_logger().info('Reached the turnaround point. Returning home.')
             else:
                 self._visited.append(waypoint)
 
-        self._send_next_goal()
+        self._wait_to_settle(next_step)  # Start the next leg from rest.
         self._publish_markers()
 
     def _queue_return(self):
-        stops = reversed([self._home, *self._visited])
+        # Positions only, like the outbound legs, so home uses the same tree and goal checker.
+        stops = [Waypoint(stop.x, stop.y) for stop in reversed([self._home, *self._visited])]
         if not self.get_parameter('reverse_return_tree').value:
             self._pending.extend(stops)
             return
@@ -390,6 +436,7 @@ class WaypointReturn(Node):
         if not self._dock.server_is_ready():
             self.get_logger().error(
                 'Reached the turnaround point, but the box docker is not running. Returning without docking.')
+            self._send_next_goal()
             return
         self.get_logger().info('Reached the turnaround point. Docking to the box before returning.')
         self._docking = 'dock'
@@ -513,6 +560,9 @@ class WaypointReturn(Node):
         self._holding = False
         self._docking = None
         self._dock_handle = None
+        self._settle.cancel()
+        self._after_settle = None
+        self._gate.clear()
         if self._dwell_timer is not None:
             self.destroy_timer(self._dwell_timer)
             self._dwell_timer = None
