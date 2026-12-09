@@ -161,6 +161,12 @@ def generate_launch_description():
                         ' --Grid/3D false --Grid/RayTracing true --Grid/CellSize 0.05 '
                         '--Grid/RangeMax 10.0 --Grid/MaxObstacleHeight 1.5 '
                         '--Grid/DepthDecimation 4 --RGBD/NeighborLinkRefining true'
+                        # On full runs each map update took about 1.0 s of its 1 s budget while driving, and
+                        # ICP odometry paused for up to 2.4 s. RTAB-Map turns on ICP proximity detection for
+                        # LiDAR maps (one more ICP per new node); turn it off, and refine links on the same
+                        # 0.20 m voxels as odometry instead of the 0.05 m default.
+                        ' --RGBD/ProximityPathMaxNeighbors 0 --Icp/VoxelSize ',
+                        LaunchConfiguration('icp_voxel_size'),
                     ],
                 ),
             ]),
@@ -257,7 +263,8 @@ def generate_launch_description():
         ]),
         Node(
             package='waypoint_navigation', executable='waypoint_return', output='screen',
-            parameters=[{
+            # The waypoint_return section of the params file, then the launch settings below.
+            parameters=[LaunchConfiguration('params_file'), {
                 'use_sim_time': use_sim_time,
                 'enable_icp_recovery': LaunchConfiguration('start_mapping'),
                 'waypoint_position_tree': PathJoinSubstitution([
