@@ -451,19 +451,27 @@ motor_interface:
 # waypoint_navigation/docking.py lists every parameter. These are read at the start of each dock.
 box_docker:
   ros__parameters:
-    # base_link stops front_offset + standoff from the box face. Measure front_offset on the chassis.
-    front_offset: 0.25  # m, base_link to the front of the chassis.
-    standoff: 0.08      # m, about 3 in between the chassis and the box.
-    # Stop and re-measure the box at these distances from base_link to the face. At the last one the whole width of
-    # the box must still show in the perception window. The rest of the way is driven on ICP odometry alone.
-    checkpoints: [0.9, 0.6]
-    # Speeds stay above the motor breakaway_speed and within the velocity smoother's limits.
-    approach_speed: 0.12   # m/s to the checkpoints.
-    final_speed: 0.10      # m/s for the blind leg. Slower stalls the wheels.
+    # base_link stops front_offset + standoff from the box face, so standoff is the gap left in front of the chassis.
+    # front_offset is fitted to tape measurements, not the drawing: four runs with a tape gap of 1, 9, 15 and 26 cm
+    # logged base_link 0.166 to 0.191 m further from the face. Remeasure if the camera or its TF moves.
+    front_offset: 0.175 # m, base_link to the front of the chassis, as the camera and ICP see it.
+    standoff: 0.08      # m, gap between the chassis and the box face.
+    # Stop and re-measure the box at these distances from base_link to the face. The camera loses the box closer than
+    # about 0.8 m and a leg can overshoot by 10 cm, so one checkpoint at 1.0 m. The rest is driven on ICP odometry.
+    # A longer blind leg reaches a steady speed, so its coast is repeatable; a short one ends in the start kick.
+    checkpoints: [1.0]
+    max_face_std: 1.0e-6   # rad. Ignore the face angle and approach along the line of sight.
+    # Speeds stay above the motor breakaway_speed (0.08) so the start kick fires, and within the smoother's limits.
+    approach_speed: 0.11   # m/s to the checkpoints.
+    final_speed: 0.10      # m/s for the blind leg.
     undock_speed: 0.12     # m/s. Reverse needs more effort to start than forward.
     turn_speed: 0.25       # rad/s.
-    final_tolerance: 0.03  # m. The robot corrects up to twice when it stops further off than this.
-    stop_lead: 0.02        # m. Raise it if the robot coasts past the goal, lower it if it stops short.
+    # The velocity smoother's stop ramp keeps the chassis rolling 5 to 12 cm (mean 8.7) after a stop at steady speed.
+    # Raise stop_lead if the robot ends closer than standoff, lower it if it ends further away.
+    stop_lead: 0.08        # m.
+    # No move shorter than about stop_lead is possible, so smaller errors are accepted rather than chased.
+    final_tolerance: 0.05  # m.
+    final_attempts: 2      # The blind leg plus one correction, which only moves for errors beyond stop_lead.
     undock_distance: 0.6   # m to back straight out before the return. Clear the frame's floor legs.
 
 docking_server:
