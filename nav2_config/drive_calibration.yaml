@@ -8,3 +8,4 @@ motor_interface:
     left_counts_per_mps: 1000.0
     right_counts_per_mps: 1000.0
     yaw_feedback: false  # Equal counts on both sides, so any drift shows the left/right imbalance.
+    start_kick: 0.0  # Exact counts only: no start kick.

@@ -1,7 +1,9 @@
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
+#include <utility>
 #include <vector>
 
 #include "motor_loop.hpp"
@@ -232,4 +234,147 @@ TEST_F(MotorLoopTest, TurningInPlaceGetsMoreTrimThanDriving)
   EXPECT_NEAR(loop.trim(), settings.max_turn_trim, 1e-9);
   drive(1.0, 0.05, 20.0, 0.0);  // Room above breakaway for the whole trim.
   EXPECT_NEAR(loop.trim(), settings.max_drive_trim, 1e-9);
+}
+
+namespace
+{
+// Calibration from the 2026-12-08 floor: about 110 counts to start from rest, far less to keep rolling.
+class StartKickTest : public ::testing::Test
+{
+protected:
+  StartKickTest()
+  {
+    calibration.left_breakaway = calibration.right_breakaway = 30.0;
+    calibration.left_counts_per_mps = calibration.right_counts_per_mps = 110.0;
+    calibration.breakaway_speed = 0.08;
+    settings.yaw_feedback = false;
+    settings.start_kick = 110.0;
+    settings.start_kick_time = 0.15;
+  }
+
+  // Runs the loop like the fixture above, and records each tick's time with what it wrote.
+  void drive(MotorLoop & loop, double linear, double angular, double until)
+  {
+    while (now + 0.005 <= until + 1e-9) {
+      now += 0.005;
+      ++step;
+      if (step % 20 == 1) loop.command(linear, angular, now);
+      if (step % 10 == 0) {
+        loop.tick(now);
+        ticks.push_back({now, loop.last()});
+      }
+    }
+  }
+
+  // Ticks written in [from, to).
+  std::vector<WheelCounts> between(double from, double to) const
+  {
+    std::vector<WheelCounts> out;
+    for (const auto & [time, counts] : ticks) {
+      if (time >= from - 1e-9 && time < to - 1e-9) out.push_back(counts);
+    }
+    return out;
+  }
+
+  // Largest left-side effort written in [from, to). Commands arrive at 10 Hz and ticks run at 20 Hz, so the
+  // first tick after a change can still carry the previous command.
+  int peak(double from, double to) const
+  {
+    int most = 0;
+    for (const auto & c : between(from, to)) most = std::max(most, std::abs(c.left));
+    return most;
+  }
+
+  MotorLoop make() {return MotorLoop(calibration, settings, [](int, int) {});}
+  WheelCounts rolling(double linear) const {return mix_wheels(linear, 0.0, 0.0, calibration).counts;}
+
+  WheelCalibration calibration;
+  LoopSettings settings;
+  double now = 0.0;
+  long step = 0;
+  std::vector<std::pair<double, WheelCounts>> ticks;
+};
+}  // namespace
+
+TEST_F(StartKickTest, KicksFromRestThenDropsToTheRollingEffort)
+{
+  MotorLoop loop = make();
+  drive(loop, 0.10, 0.0, 1.0);
+  const auto kick = between(0.0, 0.15);
+  ASSERT_FALSE(kick.empty());
+  for (const auto & c : kick) {
+    EXPECT_EQ(c.left, 110);
+    EXPECT_EQ(c.right, 110);
+  }
+  const WheelCounts after = rolling(0.10);
+  EXPECT_EQ(after.left, 41);  // 30 + 110 x 0.10
+  for (const auto & c : between(0.20, 1.0)) {
+    EXPECT_EQ(c.left, after.left);
+    EXPECT_EQ(c.right, after.right);
+  }
+}
+
+TEST_F(StartKickTest, KicksAgainAfterAStopOrASlowDown)
+{
+  MotorLoop loop = make();
+  drive(loop, 0.10, 0.0, 1.0);
+  drive(loop, 0.0, 0.0, 1.5);  // Stop.
+  const double restart = now;
+  drive(loop, 0.10, 0.0, 2.5);
+  EXPECT_EQ(peak(restart, restart + 0.2), 110);
+
+  // A smoother ramp down below breakaway_speed, where the robot may stop, then back up.
+  drive(loop, 0.05, 0.0, 3.0);
+  EXPECT_EQ(ticks.back().second.left, rolling(0.05).left);  // No kick below breakaway_speed.
+  const double rise = now;
+  drive(loop, 0.10, 0.0, 3.5);
+  EXPECT_EQ(peak(rise, rise + 0.2), 110);
+}
+
+TEST_F(StartKickTest, KicksInReverseAndWhenTheRampReachesBreakawaySpeed)
+{
+  MotorLoop loop = make();
+  drive(loop, -0.12, 0.0, 0.5);
+  EXPECT_EQ(between(0.0, 0.1).front().left, -110);  // From rest the first command is already in place.
+  EXPECT_EQ(ticks.back().second.left, rolling(-0.12).left);
+
+  // A velocity-smoother ramp from rest: no kick until the command reaches breakaway_speed.
+  MotorLoop ramped = make();
+  ticks.clear();
+  drive(ramped, 0.0, 0.0, now + 0.5);
+  for (double speed = 0.02; speed < 0.105; speed += 0.02) {
+    const double from = now;
+    drive(ramped, speed, 0.0, now + 0.3);
+    const int most = peak(from, now);
+    if (speed < calibration.breakaway_speed - 1e-9) {
+      EXPECT_EQ(most, rolling(speed).left) << speed;
+    } else if (speed < 0.09) {
+      EXPECT_EQ(most, 110) << speed;  // The first command at breakaway_speed or more.
+    } else {
+      EXPECT_EQ(most, rolling(speed).left) << speed;  // Kicked already.
+    }
+  }
+}
+
+TEST_F(StartKickTest, LeavesTurnsInPlaceAndSlowDrivesAlone)
+{
+  MotorLoop loop = make();
+  drive(loop, 0.0, 0.25, 0.5);
+  const WheelCounts turn = mix_wheels(0.0, 0.25, 0.0, calibration).counts;
+  for (const auto & c : between(0.0, 0.5)) {
+    EXPECT_EQ(c.left, turn.left);
+    EXPECT_EQ(c.right, turn.right);
+  }
+  MotorLoop slow = make();
+  ticks.clear();
+  drive(slow, 0.05, 0.0, now + 0.5);
+  for (const auto & [time, c] : ticks) EXPECT_EQ(c.left, rolling(0.05).left);
+}
+
+TEST_F(StartKickTest, OffByDefault)
+{
+  settings.start_kick = LoopSettings{}.start_kick;
+  MotorLoop loop = make();
+  drive(loop, 0.10, 0.0, 0.5);
+  for (const auto & [time, c] : ticks) EXPECT_EQ(c.left, rolling(0.10).left);
 }
