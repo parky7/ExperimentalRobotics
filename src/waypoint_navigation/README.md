@@ -290,6 +290,12 @@ Then set the calibration, rerun the simulator with the new values, and raise spe
 tools/record_trial.sh route straight-3m
 ```
 
+For results from full runs, use `run`. It records about 25 KB/s instead of several MB/s: TF, `/rosout`, ICP odometry, the velocity commands, the box pose and the goal states, with no LiDAR, camera or IMU streams. That is enough to measure how close the robot came to each goal, how docking ended, its speed and coasting, and ICP's time per scan. Press Ctrl+C once when the run ends and keep the launch running: the script then saves the final map as `map.pgm` and `map.yaml` in the trial folder.
+
+```bash
+tools/record_trial.sh run full-run-8
+```
+
 ## Trace a reversal
 
 Use a second robot terminal with the same overlay and domain. Check the active configuration before interpreting velocities.
