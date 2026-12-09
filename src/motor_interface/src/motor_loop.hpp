@@ -21,6 +21,12 @@ struct LoopSettings
     // the gyro shows the turn has stopped (below settled_yaw_rate, rad/s).
     double turn_handoff = 0.4;
     double settled_yaw_rate = 0.05;
+    // Static friction: the wheels need far more effort to start rolling than to keep rolling slowly. When a
+    // straight drive first asks for breakaway_speed or more, each side gets at least start_kick counts for
+    // start_kick_time s to break free, then the calibrated rolling effort. 0 turns it off. Without encoders this
+    // is open loop: if the kick is too weak the robot stays put, and the docker's stall check stops it.
+    double start_kick = 0.0;
+    double start_kick_time = 0.15;
     // Make the other end of the chassis the front. Turning base_link by 180° reverses its speed but not its
     // yaw rate, so this negates the linear command only. Inverting both motors would reverse turns too.
     bool reverse_drive = false;
@@ -85,6 +91,7 @@ public:
         const Motion motion = motion_of(linear_, angular_);
         if (motion != motion_) {
             yaw_loop_.reset();  // Start, stop, reversal and a change between driving and turning in place.
+            kick_motion_ = Motion::stopped;  // The next straight drive at breakaway_speed starts with a kick.
             // Turning in place spins the outer side fast. Driving gives that side little more than breakaway,
             // so it would coast down slowly and push the robot forward while the other side brakes. Stop both
             // sides first.
@@ -118,7 +125,8 @@ public:
         }
         const Mix mix = mix_wheels(linear_, angular_, trim_, calibration_);
         yaw_loop_.hold(mix.turn_limited);
-        write(mix.counts.left, mix.counts.right);
+        const WheelCounts counts = kicked(mix.counts, motion, now);
+        write(counts.left, counts.right);
     }
 
     // Status for logging.
@@ -133,12 +141,36 @@ private:
     bool imu_fresh(double now) const {return has_imu_ && now - last_imu_ < settings_.imu_timeout;}
     static bool turning(Motion motion) {return motion == Motion::turn_left || motion == Motion::turn_right;}
 
+    // Raises each side to start_kick for start_kick_time once a straight drive reaches breakaway_speed from rest.
+    // Below breakaway_speed the robot may have stopped (a stop ramp, or too little effort to roll), so the next
+    // rise kicks again. Driving the other way, turning in place and stopping end the kick.
+    WheelCounts kicked(WheelCounts counts, Motion motion, double now)
+    {
+        const bool driving = motion == Motion::forward || motion == Motion::reverse;
+        if (settings_.start_kick <= 0.0 || !driving || std::abs(linear_) < calibration_.breakaway_speed) {
+            kick_motion_ = Motion::stopped;  // Kick again at the next rise to breakaway_speed.
+            return counts;
+        }
+        if (motion != kick_motion_) {
+            kick_motion_ = motion;
+            kick_until_ = now + settings_.start_kick_time;
+        }
+        if (now >= kick_until_) return counts;
+        const auto raise = [this](int side) {
+                if (side == 0) return 0;
+                const double magnitude = std::min(max_wheel_command, std::max<double>(std::abs(side), settings_.start_kick));
+                return static_cast<int>(std::lround(std::copysign(magnitude, side)));
+            };
+        return {raise(counts.left), raise(counts.right)};
+    }
+
     void stop()
     {
         has_command_ = false;
         yaw_loop_.reset();
         trim_ = 0.0;
         motion_ = Motion::stopped;
+        kick_motion_ = Motion::stopped;
         write(0, 0);
     }
 
@@ -163,6 +195,8 @@ private:
     bool imu_missing_ = false;
     Motion motion_ = Motion::stopped;
     double handoff_until_ = -HUGE_VAL;
+    Motion kick_motion_ = Motion::stopped;  // Direction of the drive that has had its kick.
+    double kick_until_ = -HUGE_VAL;
     WheelCounts last_{0, 0};
 };
 }  // namespace motor_interface

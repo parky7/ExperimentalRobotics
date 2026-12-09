@@ -46,6 +46,8 @@ public:
         settings.yaw_feedback = declare_parameter("yaw_feedback", true);
         settings.turn_handoff = declare_number("turn_handoff", settings.turn_handoff, 0.0, 2.0);
         settings.settled_yaw_rate = declare_number("settled_yaw_rate", settings.settled_yaw_rate, 0.0, 1.0);
+        settings.start_kick = declare_number("start_kick", settings.start_kick, 0.0, max_wheel_command);
+        settings.start_kick_time = declare_number("start_kick_time", settings.start_kick_time, 0.0, 1.0);
         rcl_interfaces::msg::ParameterDescriptor read_only;
         read_only.read_only = true;
         settings.reverse_drive = declare_parameter("reverse_drive", false, read_only);
@@ -86,6 +88,9 @@ public:
             std::chrono::duration<double>(settings.period), std::bind(&MotorInterface::command_loop, this));
         RCLCPP_INFO(get_logger(), "Motor Interface Started%s", settings.reverse_drive ?
                     ". reverse_drive: forward commands run the motors backward; turns are unchanged." : "");
+        RCLCPP_INFO(get_logger(), "Rolling breakaway left=%.0f right=%.0f counts, start_kick=%.0f counts for %.2f s%s",
+                    calibration.left_breakaway, calibration.right_breakaway, settings.start_kick,
+                    settings.start_kick_time, settings.start_kick > 0.0 ? "" : " (off)");
     }
 
     ~MotorInterface() override

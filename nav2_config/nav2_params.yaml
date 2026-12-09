@@ -404,13 +404,22 @@ motor_interface:
     #   no motion from rest at 21-31 counts; starts at 36-41 (46 in reverse)
     #   rolling 41 -> 0.13 m/s, 36 -> 0.10 m/s, 31 -> slows to a stop, about 100 -> 0.5 m/s
     #   i.e. rolling counts ~ 18 + 170 x speed, and nothing slower than ~0.10 m/s holds steady.
-    # These values give 41-43 counts across the 0.10-0.12 m/s band the controllers use, enough to start
-    # from rest; the robot then runs about 0.13-0.15 m/s. The old 100/63 drove 6-10x the request.
-    left_breakaway: 110.0
-    right_breakaway: 110.0
+    # These values give 41-43 counts across the 0.10-0.12 m/s band the controllers use; the robot then runs
+    # about 0.13-0.15 m/s. The old 100/63 drove 6-10x the request.
+    # Later the same day it would not start below about 110 counts (serial monitor and stack tests), so
+    # starting is left to start_kick below. breakaway is now only the effort that KEEPS it rolling: raise it in
+    # steps of 5 if the robot kicks forward and then stops, lower it if it runs much faster than commanded.
+    left_breakaway: 30.0
+    right_breakaway: 30.0
     left_counts_per_mps: 110.0
     right_counts_per_mps: 110.0
     breakaway_speed: 0.08       # m/s. At or below the approach floor in controller_server.
+    # Static friction kick: when a straight drive first reaches breakaway_speed from rest (or after slowing
+    # below it), both sides get at least start_kick counts for start_kick_time s, then the rolling effort above.
+    # start_kick: the lowest count that starts the robot from rest. start_kick_time: the shortest kick that
+    # starts it every time (each 0.05 s is one motor tick). 0 turns the kick off.
+    start_kick: 110.0
+    start_kick_time: 0.15
     # Turning in place needs far more to overcome skid. These are the values the turn tests used
     # (0.25 rad/s requested gave up to 0.43 rad/s with the gyro feedback correcting).
     left_turn_breakaway: 100.0
