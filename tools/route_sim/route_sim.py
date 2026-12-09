@@ -126,6 +126,7 @@ class Config:
     rotate_vel: float
     max_angular_accel: float
     max_pose_age: float
+    route_pose_age: float  # waypoint_return max_pose_age: older stops the route for an operator
     # Regulated pure pursuit
     desired: float
     lookahead: float
@@ -192,6 +193,7 @@ def load_config(path, overrides=None):
         rotate_vel=float(fp['rotate_to_heading_angular_vel']),
         max_angular_accel=float(fp.get('max_angular_accel', 3.2)),
         max_pose_age=float(fp.get('max_alignment_pose_age', 0.5)),
+        route_pose_age=float(data.get('waypoint_return', {}).get('ros__parameters', {}).get('max_pose_age', 1.0)),
         desired=float(fp['desired_linear_vel']),
         lookahead=float(fp['lookahead_dist']),
         min_approach=float(fp['min_approach_linear_velocity']),
@@ -655,7 +657,7 @@ class Run:
         return counts
 
     def watch(self, now):
-        fresh = self.pose is not None and now - self.pose_stamp <= 1.0
+        fresh = self.pose is not None and now - self.pose_stamp <= self.cfg.route_pose_age
         event = self.gate.update(now, self.pose_stamp if fresh else None, self.route_active())
         if event:
             self.log(now, f'localization {event}')
@@ -815,10 +817,17 @@ def safety_checks(cfg, lib, chassis):
         print(f'  {label}: closest gap {run.min_obstacle_gap:+.3f} m (negative is a collision), '
               f'{len(run.reduced)} commands cut by the collision monitor, {len(stops)} of them to a stop, '
               f'{zero} of those written to the wheels as zero at once')
-    sc = Scenario('stale localization', [(3.0, 0.0)], icp_dropout=(8.0, 11.0), confirm_at=25.0, time_limit=90.0)
+    # A pause like the full run on 2026-12-08 (odom → base_link 2.35 s old while ICP kept tracking), no operator.
+    run = Run(Scenario('icp pause', [(3.0, 0.0)], icp_dropout=(8.0, 10.25), time_limit=60.0), cfg, lib, chassis, 2).run()
+    print(f'  ICP pause: no poses 8-10.25 s, no operator. Route result: {run.legs[-1].result}, '
+          f'ended {math.hypot(3.0 - run.plant.x, run.plant.y):.2f} m from the goal')
+    for event in run.events:
+        print('    ' + event)
+    # Longer than waypoint_return max_pose_age, so the route waits for the operator.
+    sc = Scenario('stale localization', [(3.0, 0.0)], icp_dropout=(8.0, 13.0), confirm_at=25.0, time_limit=90.0)
     run = Run(sc, cfg, lib, chassis, 2).run()
     resumed = [e for e in run.events if 'goal (3.0, 0.0)' in e]
-    print(f'  stale localization: ICP lost 8-11 s, operator resumes at 25 s. Distance moved while waiting for the '
+    print(f'  stale localization: ICP lost 8-13 s, operator resumes at 25 s. Distance moved while waiting for the '
           f'operator: {run.moved_while_gated:.3f} m. Goals sent at: {[e.split()[0] for e in resumed]} s')
     for event in run.events:
         print('    ' + event)

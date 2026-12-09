@@ -79,7 +79,10 @@ controller_server:
     min_x_velocity_threshold: 0.001
     min_y_velocity_threshold: 0.5
     min_theta_velocity_threshold: 0.001
-    failure_tolerance: 1.0  # Stand still through a short ICP delay before giving up on the route.
+    # Stand still through a short ICP delay before giving up on the route. Full runs on 2026-12-08 had odom →
+    # base_link pause 1.5 and 2.4 s while ICP kept tracking; 1.0 ended the route. Keep waypoint_return
+    # max_pose_age equal to this.
+    failure_tolerance: 3.0
     progress_checker_plugins: ["progress_checker"]
     goal_checker_plugins: ["general_goal_checker", "waypoint_position_checker"]
     controller_plugins: ["FollowPath", "ReversePath"]
@@ -480,7 +483,14 @@ box_docker:
     final_attempts: 2      # The blind leg plus one correction, which only moves for errors beyond stop_lead.
     undock_distance: 0.6   # m to back straight out before the return. Clear the frame's floor legs.
     lookahead: 0.35
-    max_face_std: 0.000001
+
+waypoint_return:
+  ros__parameters:
+    # Older map → base_link stops the route until an operator resumes it. The controller already holds the robot
+    # still once the pose is 0.5 s old, so this only decides when a pause needs a person. Keep it equal to
+    # controller_server failure_tolerance.
+    max_pose_age: 3.0
+
 docking_server:
   ros__parameters:
     controller_frequency: 50.0
