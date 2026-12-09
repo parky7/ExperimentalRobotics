@@ -54,6 +54,11 @@ class WaypointReturn(Node):
         # A forward leg also ends once the robot crosses the line through its waypoint, square to the leg, no more
         # than this far to the side. Otherwise the controller turns back and loops around the point. Not for home.
         self.declare_parameter('pass_corridor', 0.35)
+        # Tries again, from rest, at a waypoint that Nav2 aborted without a planner or controller error code. That
+        # is how a missed action-server deadline in the behavior tree ends, on a busy laptop. Real failures carry a
+        # code and still clear the route.
+        self.declare_parameter('max_leg_retries', 2)
+        self._leg_retries = 0
         self._map = None
         self._tf = Buffer(node=self)
         self._tf_listener = TransformListener(self._tf, self)
@@ -417,6 +422,22 @@ class WaypointReturn(Node):
                 self._send_next_goal()
                 self._publish_markers()
                 return
+            # Only ABORTED: a cancel from elsewhere (the RViz Nav2 panel) also has no error code and must stop.
+            if (result.status == GoalStatus.STATUS_ABORTED
+                    and result.result.error_code == NavigateToPose.Result.NONE
+                    and self._leg_retries < self.get_parameter('max_leg_retries').value):
+                self._leg_retries += 1
+                waypoint = self._active
+                self.get_logger().warning(
+                    f'Nav2 aborted waypoint ({waypoint.x:.2f}, {waypoint.y:.2f}) without a planner or controller '
+                    f'error, as when it answers too slowly. Trying it again once the robot '
+                    f'stops (retry {self._leg_retries} of {self.get_parameter("max_leg_retries").value}).')
+                self._pending.appendleft(waypoint)
+                self._active = None
+                self._goal_handle = None
+                self._wait_to_settle(self._send_next_goal)
+                self._publish_markers()
+                return
             self._abort(
                 f'Waypoint failed (status {result.status}, error {result.result.error_code}). '
                 f'{result.result.error_msg}'
@@ -426,6 +447,7 @@ class WaypointReturn(Node):
         waypoint = self._active
         self._active = None
         self._goal_handle = None
+        self._leg_retries = 0
         next_step = self._send_next_goal
         if self._returning:
             if not self._pending:
@@ -579,6 +601,7 @@ class WaypointReturn(Node):
         self._pending.clear()
         self._visited.clear()
         self._reversed_legs.clear()
+        self._leg_retries = 0
         self._home = None
         self._active = None
         self._leg_start = None
