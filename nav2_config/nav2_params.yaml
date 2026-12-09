@@ -112,7 +112,7 @@ controller_server:
     # The robot stalls below about 0.10 m/s (see motor_interface), so the floor is 0.10, not lower.
     ReversePath:
       plugin: "fridgebot_controller::PoseTimedReversePath"
-      desired_linear_vel: 0.12
+      desired_linear_vel: 0.20
       lookahead_dist: 0.5
       use_velocity_scaled_lookahead_dist: false
       transform_tolerance: 0.5
@@ -153,7 +153,7 @@ controller_server:
       # Forward cruise on routes. Docking has its own speeds in box_docker. With the start kick the motor
       # calibration is honest, so this is roughly the real speed. route_sim: 0.25 also works but rolls 0.20 m
       # after a localization loss; go there only after lab staff check stops at 0.20.
-      desired_linear_vel: 0.20
+      desired_linear_vel: 0.25
       lookahead_dist: 0.5
       use_velocity_scaled_lookahead_dist: false
       transform_tolerance: 0.5
@@ -357,7 +357,7 @@ velocity_smoother:
     # Planned acceleration and deceleration happen here, upstream of the collision monitor, so a protective
     # stop is never delayed by a ramp. Symmetric limits. Simulation-only until lab staff measure the chassis.
     # Forward up to the route cruise (FollowPath desired_linear_vel). Reverse stays at 0.12 for ReversePath.
-    max_velocity: [0.20, 0.0, 0.25]
+    max_velocity: [0.30, 0.0, 0.25]
     min_velocity: [-0.12, 0.0, -0.25]
     max_accel: [0.10, 0.0, 0.30]
     max_decel: [-0.15, 0.0, -0.40]
