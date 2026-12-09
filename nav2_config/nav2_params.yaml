@@ -150,7 +150,10 @@ controller_server:
       rotate_to_heading_once: true
       closed_loop: false  # Ramp from the last command while the chassis is stationary.
       # Regulated pure pursuit
-      desired_linear_vel: 0.12
+      # Forward cruise on routes. Docking has its own speeds in box_docker. With the start kick the motor
+      # calibration is honest, so this is roughly the real speed. route_sim: 0.25 also works but rolls 0.20 m
+      # after a localization loss; go there only after lab staff check stops at 0.20.
+      desired_linear_vel: 0.20
       lookahead_dist: 0.5
       use_velocity_scaled_lookahead_dist: false
       transform_tolerance: 0.5
@@ -353,7 +356,8 @@ velocity_smoother:
     feedback: "OPEN_LOOP"
     # Planned acceleration and deceleration happen here, upstream of the collision monitor, so a protective
     # stop is never delayed by a ramp. Symmetric limits. Simulation-only until lab staff measure the chassis.
-    max_velocity: [0.12, 0.0, 0.25]
+    # Forward up to the route cruise (FollowPath desired_linear_vel). Reverse stays at 0.12 for ReversePath.
+    max_velocity: [0.20, 0.0, 0.25]
     min_velocity: [-0.12, 0.0, -0.25]
     max_accel: [0.10, 0.0, 0.30]
     max_decel: [-0.15, 0.0, -0.40]
@@ -382,7 +386,9 @@ collision_monitor:
       type: "polygon"
       action_type: "approach"
       footprint_topic: "/local_costmap/published_footprint"
-      time_before_collision: 1.2
+      # Slow early enough that the cut stays gradual at the 0.20 m/s cruise. route_sim at 0.20: 1.2 s left 0.8 cm
+      # to the obstacle, 2.0 s leaves 5.9 cm, with no cut to zero at once (the robot has tipped on hard stops).
+      time_before_collision: 2.0
       simulation_time_step: 0.1
       min_points: 6
       visualize: False
